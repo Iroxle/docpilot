@@ -1,7 +1,7 @@
 // Fonts like in Word: catalog of all installed fonts, Word's default font, fonts for display.
 import { setFontCatalog, resolveFamily } from './pdf/ops.js';
 
-const state = { families: [], byName: new Map(), word: null, ready: null };
+const state = { families: [], byName: new Map(), byPs: new Map(), word: null, ready: null };
 const cssLoaded = new Map();
 
 /** Loads the catalog once (in the background at startup). */
@@ -14,6 +14,7 @@ export function loadFonts() {
         state.word = r.word || null;
       } catch { state.families = []; }
       state.byName = new Map(state.families.map((f) => [f.name.toLowerCase(), f]));
+      state.byPs = psIndex(state.families);
       setFontCatalog(state.families);
       return state;
     })();
@@ -78,8 +79,38 @@ const FAMILY_RULES = [
   [/lato|corbel|lucida ?sans|candara/i, ['Lato']],
   [/garamond|minion|caslon|sabon|palatino|antiqua|baskerville|bembo|janson/i, ['Times New Roman', 'Merriweather']],
 ];
+/** PostScript names of the installed faces (the names PDFs give their fonts) -> family, bold, italic. */
+function psIndex(families) {
+  const m = new Map();
+  for (const f of families) {
+    if (!f.embeddable || !Array.isArray(f.ps)) continue;
+    f.ps.forEach((ps, k) => { const key = norm(ps); if (key && !m.has(key)) m.set(key, { family: f.name, bold: !!(k & 1), italic: !!(k & 2) }); });
+  }
+  return m;
+}
+/**
+ * The installed face that a font name from the PDF names exactly ("ABCDEF+Calibri-Light", "Calibri,Bold",
+ * "Montserrat-Medium-4711" as DocPilot embeds it): { family, bold, italic }, or null. Only this finds the weights that
+ * are families of their own, such as Calibri Light, Segoe UI Semibold, Arial Black or Montserrat Medium.
+ */
+export function fontFace(baseFont) {
+  if (!state.byPs.size) return null;
+  const [name, extra = ''] = String(baseFont || '').replace(/^[A-Z]{6}\+/, '').split(',');
+  const face = state.byPs.get(norm(name)) || state.byPs.get(norm(name.replace(/-\d{1,4}$/, '')));
+  if (!face) return null;
+  return { family: face.family, bold: face.bold || /bold|black|heavy/i.test(extra), italic: face.italic || /italic|oblique/i.test(extra) };
+}
+/** Bold and italic of PDF text: from the installed face when there is one, else from the font's name. */
+export function fontStyle(baseFont) {
+  const face = fontFace(baseFont);
+  if (face) return { bold: face.bold, italic: face.italic };
+  const s = String(baseFont || '');
+  return { bold: /bold|black|heavy/i.test(s), italic: /italic|oblique/i.test(s) };
+}
 /** The installed font that a font name from the PDF stands for (same name, or the name starts with it), or null. */
 function installedFamily(baseFont) {
+  const face = fontFace(baseFont);
+  if (face) return face.family;
   const base = String(baseFont || '').replace(/^[A-Z]{6}\+/, '').split(/[-,]/)[0];
   let n = norm(base);
   if (!n || !state.families.length) return null;

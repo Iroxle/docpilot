@@ -65,6 +65,12 @@ All notable changes to DocPilot are listed here, newest first.
 - **Changed text on a gradient** leaves no lighter or darker patch: the spot of the old letters follows the gradient in
   each color instead of taking one color.
 
+### Fixed
+
+- **Fonts in a weight of their own** (such as Calibri Light, Segoe UI Semibold, Arial Black, or Montserrat Medium and
+  the other weights that come with DocPilot) stay as they are when text set in them is edited again. Before, DocPilot
+  took them for the regular weight of their family, and changed text came out in it.
+
 ## 1.2.0 (2026-11-27)
 
 ### New

@@ -2,6 +2,7 @@
 import { canvasBytes, fileBase, mimeOf, normalizeImage, toBase64 } from './util.js';
 import { imageFileToPdf } from './imagefile.js';
 import { buildBlocks, mapFamily } from './editor.js';
+import { fontStyle } from './fonts.js';
 import { loadForEdit, imagesToPdf } from './pdf/ops.js';
 import { interpret } from './pdf/content.js';
 import { pageGraphics } from './pdf/formdetect.js';
@@ -45,7 +46,7 @@ async function pageModel(app, parsed, i, withImages, withTables = false) {
   }
   const blocks = buildBlocks(textItems, true).map((b) => {
     const hit = texts.find((o) => o.bbox[0] < b.rect[2] && o.bbox[2] > b.rect[0] && o.bbox[1] < b.rect[3] && o.bbox[3] > b.rect[1]);
-    return { kind: 'text', text: b.text, x: b.rect[0] - off[0], y: H - (b.rect[3] - off[1]), w: b.rect[2] - b.rect[0], h: b.rect[3] - b.rect[1], size: b.size, family: mapFamily(hit?.baseFont || ''), bold: /bold|black/i.test(hit?.baseFont || ''), italic: /italic|oblique/i.test(hit?.baseFont || ''), color: hit?.color };
+    return { kind: 'text', text: b.text, x: b.rect[0] - off[0], y: H - (b.rect[3] - off[1]), w: b.rect[2] - b.rect[0], h: b.rect[3] - b.rect[1], size: b.size, family: mapFamily(hit?.baseFont || ''), ...fontStyle(hit?.baseFont || ''), color: hit?.color };
   });
   if (withImages) {
     const imgs = items.filter((o) => o.kind === 'image' && o.bbox[2] - o.bbox[0] > 8 && o.bbox[3] - o.bbox[1] > 8);
@@ -68,7 +69,7 @@ async function pageModel(app, parsed, i, withImages, withTables = false) {
     const cells = t.cells.map((c) => {
       const hit = c.words.length ? fontAt(c.words[0].rect) : null;
       const sizes = c.words.map((w) => w.height).sort((p, q) => p - q);
-      return { r: c.r, c: c.c, rowSpan: c.rowSpan, colSpan: c.colSpan, text: c.text, align: c.align, open: !!c.open, size: sizes.length ? sizes[Math.floor(sizes.length / 2)] : 10, family: mapFamily(hit?.baseFont || ''), bold: /bold|black/i.test(hit?.baseFont || ''), italic: /italic|oblique/i.test(hit?.baseFont || ''), color: hit?.color };
+      return { r: c.r, c: c.c, rowSpan: c.rowSpan, colSpan: c.colSpan, text: c.text, align: c.align, open: !!c.open, size: sizes.length ? sizes[Math.floor(sizes.length / 2)] : 10, family: mapFamily(hit?.baseFont || ''), ...fontStyle(hit?.baseFont || ''), color: hit?.color };
     });
     blocks.push({ kind: 'table', ruled: t.ruled, x: t.rect[0] - off[0], y: H - (t.rect[3] - off[1]), w: t.rect[2] - t.rect[0], h: t.rect[3] - t.rect[1], rows: t.rows, cols: t.cols, colW: t.colX.slice(1).map((x, k) => x - t.colX[k]), rowH: t.rowY.slice(1).map((y, k) => t.rowY[k] - y), cells });
   }

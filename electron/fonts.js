@@ -26,7 +26,7 @@ const FONT_DIRS = [...(process.platform === 'darwin' ? require('./mac').FONT_DIR
   LOCAL && { dir: path.join(LOCAL, 'Microsoft', 'FontCache', '4', 'CloudFonts'), deep: true, cloud: true },
 ]), BUNDLED && { dir: BUNDLED, deep: true, cloud: false, bundled: true }].filter(Boolean);
 const EXT = /\.(ttf|otf|ttc)$/i;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 
 async function listFiles({ dir, deep, cloud, bundled }) {
   const out = [];
@@ -87,6 +87,8 @@ async function readFace(fh, off) {
   for (let i = 0; i < count; i++) { const r = 6 + i * 12; if (r + 12 <= nt.length && nt.readUInt16BE(r) === 3 && nt.readUInt16BE(r + 2) === 0) { symbol = true; break; } }
   const family = (pick(1) || '').trim();
   const sub = (pick(2) || 'Regular').trim();
+  // PostScript name: the name a PDF gives the font ("Calibri-Light", "Montserrat-Medium"), so the face can be found again.
+  const ps = (pick(6) || '').trim();
   if (!family) return null;
   let fsType = 0; let bold = /bold/i.test(sub); let italic = /italic|oblique/i.test(sub);
   if (tables['OS/2'] && tables['OS/2'].length >= 64) {
@@ -99,7 +101,7 @@ async function readFace(fh, off) {
   }
   // Bit 1 (0x2): license forbids embedding. Bit 9 (0x200): only bitmaps embeddable. Such fonts are not used.
   const embeddable = !(fsType & 0x0002) && !(fsType & 0x0200);
-  return { family, sub, bold, italic, embeddable, symbol, offset: off, variable: !!tables.fvar };
+  return { family, sub, ps, bold, italic, embeddable, symbol, offset: off, variable: !!tables.fvar };
 }
 
 async function readFile(file) {
@@ -165,7 +167,7 @@ class FontCatalog {
       if (fam.faces[k] !== null) continue;
       const id = this.faces.length;
       this.faces.push({ file: f.file, offset: f.offset, ttc: /\.ttc$/i.test(f.file) });
-      fam.faces[k] = { id, embeddable: f.embeddable };
+      fam.faces[k] = { id, embeddable: f.embeddable, ps: f.ps || null };
       if (k === 0) fam.size = f.size;
     }
     const families = [];
@@ -176,6 +178,9 @@ class FontCatalog {
       families.push({
         name: fam.name, symbol: fam.symbol, cloud: fam.cloud, bundled: !!fam.bundled, embeddable: fam.embeddable, size: fam.size,
         faces: fam.faces.map((x) => (x && x.embeddable ? x.id : null)),
+        // PostScript names of the four faces: a weight that is a family of its own ("Calibri Light", "Montserrat
+        // Medium") is named by them only ("Calibri-Light"), not by the family's name.
+        ps: fam.faces.map((x) => (x && x.embeddable && x.ps ? x.ps : null)),
         preview: fam.faces[0] ? fam.faces[0].id : null,
       });
     }

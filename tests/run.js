@@ -805,10 +805,22 @@ $a.Invoke($null,@($e.FlushAsync())).Wait(-1)|Out-Null;$st.Dispose()`;
     await (await page.$$('#propbar .font-match'))[1].click();
     await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, n, { timeout: 30000 }); await wait(600);
     const now = await page.evaluate(async () => (await window.__app.editor.objects(0)).find((o) => o.kind === 'text' && /Bibliothek/.test(o.text)));
-    assert.equal(now.family, chips[1][0], 'set again in the chosen font');
+    assert.equal(now.family, chips[1][0], `set again in the chosen font: ${now.family} instead of ${chips[1][0]} (${JSON.stringify(chips)})`);
     const t = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((x) => x.str).join(' '));
     assert.ok(/Bibliothek bleibt/.test(t) && /Gemeindehaus/.test(t), `text unchanged: ${t}`);
     await shot('34-font-choice');
+    // A weight that is a family of its own (Montserrat Medium comes with DocPilot) is found again as itself, not as
+    // Montserrat: otherwise the next change would set the text in the regular weight.
+    const selected = () => page.evaluate(() => /Bibliothek/.test(window.__app.editor.selected?.o?.text || ''));
+    if (!await selected()) {
+      const [mx, my] = await pagePt(0, (now.rect[0] + now.rect[2]) / 2, (now.rect[1] + now.rect[3]) / 2);
+      await page.mouse.click(mx, my); await page.waitForFunction(() => /Bibliothek/.test(window.__app.editor.selected?.o?.text || ''));
+    }
+    const m = await page.evaluate(() => window.__app.doc.undoStack.length);
+    await page.evaluate(() => window.__app.editor.restyle({ family: 'Montserrat Medium', bold: false, italic: false }));
+    await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, m, { timeout: 30000 }); await wait(600);
+    const medium = await page.evaluate(async () => (await window.__app.editor.objects(0)).find((o) => o.kind === 'text' && /Bibliothek/.test(o.text)));
+    assert.deepEqual([medium.family, medium.bold, medium.italic], ['Montserrat Medium', false, false], `weight of its own found again: ${JSON.stringify([medium.family, medium.bold, medium.italic])}`);
     await page.evaluate(() => window.__app.tools.closeGroup());
     await closeAll();
   });

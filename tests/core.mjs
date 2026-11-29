@@ -47,6 +47,7 @@ import * as xfa from '../src/pdf/xfa.js';
 import * as tiff from '../src/pdf/tiff.js';
 import fontshape from '../electron/fontshape.js';
 import * as xml from '../src/pdf/xml.js';
+import * as appFonts from '../src/fonts.js';
 
 const readFont = async (f) => { try { return new Uint8Array(fs.readFileSync(`C:/Windows/Fonts/${f}`)); } catch { return null; } };
 const cases = [];
@@ -544,6 +545,8 @@ test('Font catalog: all fonts, collections, synthesized bold and italic, symbol 
   assert.ok(families.length > 50, `only ${families.length} fonts`);
   assert.equal(fam('Arial').faces.filter((x) => x !== null).length, 4);
   assert.ok(fam('Arial Black'), 'Arial Black missing');
+  // The PostScript names of the faces (how PDFs name the font) come with the catalog.
+  assert.match(fam('Arial Black').ps[0] || '', /^Arial-?Black$/, `PostScript name: ${fam('Arial Black').ps}`);
   assert.ok(fs.existsSync(path.join(dir, 'cache.json')));
   ops.setFontCatalog(families);
   const read = async (id) => { const b = await cat.data(id); return b ? new Uint8Array(b) : null; };
@@ -587,6 +590,45 @@ test('Font catalog: all fonts, collections, synthesized bold and italic, symbol 
     assert.equal(ops.resolveFamily('arial'), 'Arial');
     assert.ok(ops.fontFamilies().length === families.filter((f) => f.embeddable).length);
   } finally { ops.setFontCatalog([]); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test('Fonts: a font name from the PDF finds its installed face again, also weights that are families of their own', async () => {
+  // As the catalog lists them (electron/fonts.js): one family per name, with the PostScript names of its four faces.
+  const fam = (name, ps) => ({ name, embeddable: true, faces: ps.map((p, k) => (p ? k + 1 : null)), ps });
+  const families = [
+    fam('Arial', ['ArialMT', 'Arial-BoldMT', 'Arial-ItalicMT', 'Arial-BoldItalicMT']),
+    fam('Arial Black', ['Arial-Black', null, null, null]),
+    fam('Calibri', ['Calibri', 'Calibri-Bold', 'Calibri-Italic', 'Calibri-BoldItalic']),
+    fam('Calibri Light', ['Calibri-Light', null, 'Calibri-LightItalic', null]),
+    fam('Segoe UI', ['SegoeUI', 'SegoeUI-Bold', 'SegoeUI-Italic', 'SegoeUI-BoldItalic']),
+    fam('Segoe UI Semibold', ['SegoeUI-Semibold', null, 'SegoeUI-SemiboldItalic', null]),
+    fam('Baskerville Old Face', ['BaskOldFace', null, null, null]),
+    fam('Montserrat', ['Montserrat-Regular', 'Montserrat-Bold', 'Montserrat-Italic', 'Montserrat-BoldItalic']),
+    fam('Montserrat Medium', ['Montserrat-Medium', null, 'Montserrat-MediumItalic', null]),
+  ];
+  const saved = globalThis.window;
+  globalThis.window = { dp: { fonts: async () => ({ families }) } };
+  try {
+    await appFonts.loadFonts();
+    const at = (n) => { const st = appFonts.fontStyle(n); return [appFonts.mapFamily(n), st.bold, st.italic]; };
+    // As DocPilot embeds a font (PostScript name and a number) and as other programs name it.
+    assert.deepEqual(at('Montserrat-Medium-4711'), ['Montserrat Medium', false, false]);
+    assert.deepEqual(at('Montserrat-MediumItalic-7'), ['Montserrat Medium', false, true]);
+    assert.deepEqual(at('Montserrat-Bold-123'), ['Montserrat', true, false]);
+    assert.deepEqual(at('ABCDEF+Calibri-Light'), ['Calibri Light', false, false]);
+    assert.deepEqual(at('Calibri,Bold'), ['Calibri', true, false]);
+    assert.deepEqual(at('ABCDEF+SegoeUI-Semibold'), ['Segoe UI Semibold', false, false]);
+    assert.deepEqual(at('Arial-Black'), ['Arial Black', false, false]);
+    assert.deepEqual(at('Arial-BoldItalicMT'), ['Arial', true, true]);
+    assert.deepEqual(at('BaskOldFace'), ['Baskerville Old Face', false, false]);
+    // Other names: as before, by the family's name, else the most similar font.
+    assert.deepEqual(at('ArialNarrow-Bold'), ['Arial', true, false]);
+    assert.deepEqual(at('ABCDEF+Gotham-Book'), ['Montserrat', false, false]);
+    assert.equal(appFonts.missingFont('ABCDEF+Gotham-Book'), 'Gotham Book');
+    assert.equal(appFonts.missingFont('Montserrat-Medium-4711'), null);
+  } finally {
+    if (saved === undefined) delete globalThis.window; else globalThis.window = saved;
+    ops.setFontCatalog([]);
+  }
 });
 test('Remove text from scan: background, lines and color', async () => {
   // Image 200 x 60: gray stripe at the top with dark blue "letters" in it; a table line below.

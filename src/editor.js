@@ -8,7 +8,7 @@ import { interpret, removeTextInPage, removeImageInPage, moveImage, deleteImage,
 import { fixUnmapped } from './pdf/glyphs.js';
 import { readFont, pdfjs, RENDER_OPTS } from './document.js';
 import { startDrag } from './overlay.js';
-import { mapFamily, missingFont, cssFamily, cssFamilyReady, wordDefault, familyInfo } from './fonts.js';
+import { mapFamily, missingFont, fontStyle, cssFamily, cssFamilyReady, wordDefault, familyInfo } from './fonts.js';
 import { fontPicker } from './fontpicker.js';
 import { RichInput, sameStyle, normalizeRow, lineRuns, cellLayout } from './richedit.js';
 import { freeArea, covered, inkBoxes } from './pdf/space.js';
@@ -210,8 +210,9 @@ export function cellStyles(b, textObjs) {
       let o = null; let best = 0;
       for (const t of near) { const v = overlap(box, t.bbox); if (v > best) { best = v; o = t; } }
       const font = o?.baseFont || '';
-      if (!families.has(font)) families.set(font, mapFamily(font));
-      p.style = { family: families.get(font), bold: /bold|black|heavy/i.test(font), italic: /italic|oblique/i.test(font), color: o?.color || b.color || [0, 0, 0], size: p.size };
+      if (!families.has(font)) families.set(font, { family: mapFamily(font), ...fontStyle(font) });
+      const f = families.get(font);
+      p.style = { family: f.family, bold: f.bold, italic: f.italic, color: o?.color || b.color || [0, 0, 0], size: p.size };
       styles.push(p.style);
     }
     for (const c of l.cells || []) c.style = l.parts[c.first].style;
@@ -353,7 +354,8 @@ export class PageEditor {
       b.family = mapFamily(hit?.baseFont || '');
       // The PDF's own font when it is not installed: the bar says so, and that the most similar font is used.
       b.fontOrig = missingFont(hit?.baseFont || '');
-      b.bold = /bold|black|heavy/i.test(hit?.baseFont || ''); b.italic = /italic|oblique/i.test(hit?.baseFont || '');
+      // A weight of its own (Calibri Light, Segoe UI Semibold, Montserrat Medium) is its family, not bold.
+      const st = fontStyle(hit?.baseFont || ''); b.bold = st.bold; b.italic = st.italic;
       b.color = hit?.color || [0, 0, 0];
       cellStyles(b, textObjs);
       // Drawing order in the page content: drawn later means on top.
