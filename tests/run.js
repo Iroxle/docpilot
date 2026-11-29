@@ -94,7 +94,9 @@ async function editedBlockFixture(name) {
   const app = await electron.launch({
     executablePath: process.env.DP_EXE || require('electron'), // Do not pause rendering when the test window is covered by other windows.
     args: [...(process.env.DP_EXE ? [] : [root]), '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
-    env: { ...process.env, DP_USER_DATA: path.join(work, 'userdata'), ELECTRON_RUN_AS_NODE: undefined },
+    // The AI package goes into a folder of this run; the developer's copy (npm run ai:fetch), if there is one, stands in for
+    // the download from the internet.
+    env: { ...process.env, DP_USER_DATA: path.join(work, 'userdata'), DP_AI_DIR: path.join(work, 'ai'), DP_AI_MIRROR: fs.existsSync(path.join(root, 'ai-models')) ? path.join(root, 'ai-models') : '', ELECTRON_RUN_AS_NODE: undefined },
   });
   const page = await app.firstWindow();
   await page.setViewportSize?.({ width: 1440, height: 900 }).catch(() => {});
@@ -619,6 +621,630 @@ async function editedBlockFixture(name) {
     const buf = await saveAs('scan-ocr.pdf');
     const t = await textOf(await open(buf), 1);
     assert.match(t, /Muster/); assert.match(t, /12345/);
+    await closeAll();
+  });
+  step('Images open like PDFs: PNG, JPEG, WebP, TIFF with several pages and fax; saved again as images', async () => {
+    const { pathToFileURL } = require('url');
+    // The app's TIFF writer and fax encoder (plain modules) to make test files.
+    for (const m of ['tiff', 'ccitt']) fs.copyFileSync(path.join(root, 'src', 'pdf', `${m}.js`), file(`${m}.mjs`));
+    const tiff = await import(pathToFileURL(file('tiff.mjs')).href);
+    const ccitt = await import(pathToFileURL(file('ccitt.mjs')).href);
+    // A small invented poster in three formats.
+    const draw = (mime) => page.evaluate((m) => {
+      const c = document.createElement('canvas'); c.width = 640; c.height = 220; const x = c.getContext('2d');
+      x.fillStyle = '#f3efe4'; x.fillRect(0, 0, 640, 220); x.fillStyle = '#1d3557'; x.font = '700 46px Arial'; x.fillText('Bildtest Sommerfest', 30, 90);
+      x.font = '28px Arial'; x.fillText('Samstag ab 14 Uhr im Park', 30, 150);
+      return c.toDataURL(m, 0.92).split(',')[1];
+    }, mime);
+    const decode = (bytes) => page.evaluate(async (arr) => { const b = await window.createImageBitmap(new Blob([Uint8Array.from(arr)])); return [b.width, b.height]; }, Array.from(bytes));
+    for (const [name, mime, magic] of [['plakat.png', 'image/png', [0x89, 0x50]], ['plakat.jpg', 'image/jpeg', [0xff, 0xd8]], ['plakat.webp', 'image/webp', [0x52, 0x49]]]) {
+      fs.writeFileSync(file(name), Buffer.from(await draw(mime), 'base64'));
+      const before = fs.readFileSync(file(name));
+      await page.evaluate((x) => window.__app.openPath(x), file(name));
+      await page.waitForFunction((n) => window.__app.doc?.name === n, name, { timeout: 30000 });
+      await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await rendered();
+      const st = await page.evaluate(() => { const d = window.__app.doc; return { image: d.image, dirty: d.dirty, pages: d.numPages, path: d.path }; });
+      assert.ok(st.image && st.image.path === file(name) && st.pages === 1 && !st.path, `${name} opened as an image: ${JSON.stringify(st)}`);
+      assert.equal(st.dirty, false, `${name}: recognizing the text alone does not ask to save`);
+      const text = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((x) => x.str).join(' '));
+      assert.ok(/Sommerfest/.test(text), `text recognized in ${name}: ${text}`);
+      // Change a word and save: the image file itself, same format and size.
+      await page.evaluate(async () => {
+        const a = window.__app; const o = (await a.editor.objects(0)).find((x) => x.kind === 'text' && x.ocr && /Samstag/.test(x.text));
+        await a.editor.replaceText(o, 0, o.text.replace('Samstag', 'Sonntag'), null, {});
+      });
+      assert.equal(await page.evaluate(() => window.__app.doc.dirty), true);
+      await page.evaluate(() => window.__app.save()); await idle();
+      const after = fs.readFileSync(file(name));
+      assert.deepEqual([...after.subarray(0, 2)], magic, `${name} saved in its own format`);
+      assert.ok(!after.equals(before), `${name} changed`);
+      assert.deepEqual(await decode(after), [640, 220], `${name} keeps its resolution`);
+      assert.equal(await page.evaluate(() => window.__app.doc.dirty), false);
+      // The home page lists the image as a recent file.
+      assert.ok((await page.evaluate(() => window.dp.recentGet())).some((r) => r.path.toLowerCase() === file(name).toLowerCase()), 'in the recent files');
+      await closeAll();
+    }
+    // Saved again, the PNG opens with the changed text.
+    await page.evaluate((x) => window.__app.openPath(x), file('plakat.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'plakat.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle();
+    assert.match(await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((x) => x.str).join(' ')), /Sonntag/);
+    // "Save as" PDF: the recognized text stays searchable; afterwards the document is a PDF.
+    await setDialogs({ save: file('plakat.pdf') });
+    await page.evaluate(() => window.__app.saveAs()); await idle();
+    assert.match(await textOf(await open(fs.readFileSync(file('plakat.pdf'))), 1), /Sonntag/);
+    assert.equal(await page.evaluate(() => window.__app.doc.image), null);
+    await closeAll();
+
+    // TIFF with two pages (as written by DocPilot) and a fax page (CCITT G4, black and white).
+    const pg = (w, h, rgb) => ({ width: w, height: h, dpi: 150, rgba: Uint8ClampedArray.from({ length: w * h * 4 }, (_, k) => (k % 4 === 3 ? 255 : rgb[k % 4])) });
+    fs.writeFileSync(file('mappe.tif'), await tiff.encodeTiff([pg(300, 200, [250, 240, 200]), pg(300, 200, [200, 230, 250])]));
+    await page.evaluate((x) => window.__app.openPath(x), file('mappe.tif'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'mappe.tif'); await idle(); await rendered();
+    assert.equal(await page.evaluate(() => window.__app.doc.numPages), 2);
+    const size = await page.evaluate(() => { const v = window.__app.doc.page(0).getViewport({ scale: 1 }); return [v.width, v.height]; });
+    assert.ok(Math.abs(size[0] - 144) < 0.5 && Math.abs(size[1] - 96) < 0.5, `page size from 150 dpi: ${size}`);
+    await page.evaluate(() => { window.__app.doc.dirty = true; return window.__app.save(); }); await idle();
+    const back = await tiff.decodeTiff(new Uint8Array(fs.readFileSync(file('mappe.tif'))));
+    assert.deepEqual(back.map((b) => [b.width, b.height, b.dpi]), [[300, 200, 150], [300, 200, 150]], 'saved as a TIFF with both pages');
+    assert.deepEqual(Array.from(back[1].rgba.subarray(400, 403)), [200, 230, 250]);
+    await closeAll();
+    const W = 64; const H = 32; const rows = new Uint8Array((W / 8) * H).fill(0xff);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W / 2; x++) rows[y * (W / 8) + (x >> 3)] &= ~(0x80 >> (x & 7));
+    const g4 = ccitt.encodeG4(rows, W, H);
+    const ifd = [[256, 3, W], [257, 3, H], [258, 3, 1], [259, 3, 4], [262, 3, 0], [273, 4, 8 + 2 + 9 * 12 + 4], [277, 3, 1], [278, 3, H], [279, 4, g4.length]];
+    const fax = Buffer.alloc(8 + 2 + ifd.length * 12 + 4 + g4.length);
+    fax.write('II', 0, 'latin1'); fax.writeUInt16LE(42, 2); fax.writeUInt32LE(8, 4); fax.writeUInt16LE(ifd.length, 8);
+    ifd.forEach(([tag, type, v], i) => { const e = 10 + i * 12; fax.writeUInt16LE(tag, e); fax.writeUInt16LE(type, e + 2); fax.writeUInt32LE(1, e + 4); if (type === 3) fax.writeUInt16LE(v, e + 8); else fax.writeUInt32LE(v, e + 8); });
+    Buffer.from(g4).copy(fax, 10 + ifd.length * 12 + 4);
+    fs.writeFileSync(file('fax.tiff'), fax);
+    await page.evaluate((x) => window.__app.openPath(x), file('fax.tiff'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'fax.tiff'); await idle(); await rendered();
+    const px = await page.evaluate(async () => {
+      const { canvas } = await window.__app.viewer.renderToCanvas(0, 72 * 64 / window.__app.doc.page(0).getViewport({ scale: 1 }).width, { noAnnots: true });
+      const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data; const at = (x, y) => d[(y * canvas.width + x) * 4];
+      return [at(8, 16), at(56, 16)];
+    });
+    assert.ok(px[0] < 60 && px[1] > 200, `fax page: left half black, right half white: ${px}`);
+    await closeAll();
+    // The open dialog offers images too.
+    const filters = await app.evaluate(async ({ dialog }) => { let seen = null; dialog.showOpenDialog = async (_w, o) => { seen = o.filters; return { canceled: true, filePaths: [] }; }; return new Promise((res) => { globalThis.__seenFilters = () => seen; res(); }); }).then(() => page.evaluate(() => window.__app.openDialog())).then(() => app.evaluate(() => globalThis.__seenFilters()));
+    assert.ok(filters && ['pdf', 'png', 'jpg', 'webp', 'tif'].every((e) => filters[0].extensions.includes(e)), `open dialog: ${JSON.stringify(filters)}`);
+  });
+  step('HEIC photos (iPhone) open with the decoder of the operating system and are saved as JPEG', async () => {
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 900; c.height = 300; const x = c.getContext('2d');
+      x.fillStyle = '#fbf7ee'; x.fillRect(0, 0, 900, 300); x.fillStyle = '#203040'; x.font = '700 60px Arial'; x.fillText('Handyfoto Wochenmarkt', 40, 120);
+      x.font = '40px Arial'; x.fillText('Gemüse und Blumen ab 8 Uhr', 40, 210);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    fs.writeFileSync(file('heic-src.png'), Buffer.from(png, 'base64'));
+    let made = false;
+    // DP_TEST_NO_HEIC: check the path without the system's HEIC support also where it exists.
+    if (process.platform === 'win32' && !process.env.DP_TEST_NO_HEIC) {
+      // HEIC written by Windows itself (needs its HEIF and HEVC extensions; missing on many build machines).
+      const ps = `Add-Type -AssemblyName PresentationCore,WindowsBase,System.Runtime.WindowsRuntime
+$t=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1'})[0]
+function W($o,$ty){$k=$t.MakeGenericMethod($ty).Invoke($null,@($o));$k.Wait(-1)|Out-Null;$k.Result}
+$a=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'})[0]
+[Windows.Graphics.Imaging.BitmapEncoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null;[Windows.Storage.StorageFolder,Windows.Storage,ContentType=WindowsRuntime]|Out-Null
+$d=[System.Windows.Media.Imaging.BitmapDecoder]::Create([Uri]$env:DP_IN,'None','OnLoad');$f=New-Object System.Windows.Media.Imaging.FormatConvertedBitmap $d.Frames[0],([System.Windows.Media.PixelFormats]::Bgra32),$null,0
+$w=$f.PixelWidth;$h=$f.PixelHeight;$px=New-Object byte[] ($w*$h*4);$f.CopyPixels($px,$w*4,0)
+$fo=W ([Windows.Storage.StorageFolder]::GetFolderFromPathAsync($env:DP_DIR)) ([Windows.Storage.StorageFolder])
+$fi=W ($fo.CreateFileAsync('foto.heic',[Windows.Storage.CreationCollisionOption]::ReplaceExisting)) ([Windows.Storage.StorageFile])
+$st=W ($fi.OpenAsync([Windows.Storage.FileAccessMode]::ReadWrite)) ([Windows.Storage.Streams.IRandomAccessStream])
+$e=W ([Windows.Graphics.Imaging.BitmapEncoder]::CreateAsync([Windows.Graphics.Imaging.BitmapEncoder]::HeifEncoderId,$st)) ([Windows.Graphics.Imaging.BitmapEncoder])
+$e.SetPixelData([Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,[Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore,$w,$h,96,96,$px)
+$a.Invoke($null,@($e.FlushAsync())).Wait(-1)|Out-Null;$st.Dispose()`;
+      try {
+        require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { env: { ...process.env, DP_IN: file('heic-src.png'), DP_DIR: work }, stdio: 'pipe', timeout: 60000 });
+        made = fs.existsSync(file('foto.heic')) && fs.statSync(file('foto.heic')).size > 100;
+      } catch (e) { console.log(`         No HEIC encoder here: ${String(e.message).split('\n')[0]}`); }
+    }
+    if (!made) {
+      // Without the system's decoder: a clear message instead of a broken document.
+      fs.writeFileSync(file('foto.heic'), Buffer.from('000000186674797068656963', 'hex'));
+      await page.evaluate((x) => window.__app.openPath(x), file('foto.heic')); await idle(); await wait(300);
+      const toast = await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' '));
+      assert.ok(process.platform !== 'win32' || /HEIF Image Extensions|HEIC/.test(toast), `message about HEIC: ${toast}`);
+      errors.length = 0;
+      console.log('         HEIC: system decoder missing, message checked');
+      return;
+    }
+    await page.evaluate((x) => window.__app.openPath(x), file('foto.heic'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'foto.heic', null, { timeout: 60000 });
+    await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await rendered();
+    const st = await page.evaluate(() => ({ image: window.__app.doc.image, dirty: window.__app.doc.dirty }));
+    assert.deepEqual([st.image.format, st.image.pages[0].width, st.image.pages[0].height, st.dirty], ['jpeg', 900, 300, false]);
+    assert.match(await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((x) => x.str).join(' ')), /Wochenmarkt/);
+    // Save: DocPilot cannot write HEIC, so it asks for a name and suggests a JPEG next to the photo; the photo stays.
+    const before = fs.readFileSync(file('foto.heic'));
+    let suggested = null;
+    await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async (_w, o) => { globalThis.__suggested = o.defaultPath; return { canceled: false, filePath: out }; }; }, file('foto.jpg'));
+    await page.evaluate(() => { window.__app.doc.dirty = true; return window.__app.save(); }); await idle();
+    suggested = await app.evaluate(() => globalThis.__suggested);
+    assert.ok(/foto\.jpg$/i.test(suggested), `suggested name: ${suggested}`);
+    assert.ok(fs.readFileSync(file('foto.heic')).equals(before), 'the HEIC photo is unchanged');
+    const jpg = fs.readFileSync(file('foto.jpg'));
+    assert.deepEqual([...jpg.subarray(0, 2)], [0xff, 0xd8]);
+    assert.deepEqual(await page.evaluate(async (arr) => { const b = await window.createImageBitmap(new Blob([Uint8Array.from(arr)])); return [b.width, b.height]; }, Array.from(jpg)), [900, 300]);
+    await closeAll();
+  });
+  step('Font of text in images: compared with all installed fonts, three best to choose with a preview in the image', async () => {
+    // Invented notice in Georgia (bold heading) and Verdana (also installed on a Mac).
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 1200; c.height = 420; const x = c.getContext('2d');
+      x.fillStyle = '#ffffff'; x.fillRect(0, 0, 1200, 420); x.fillStyle = '#202020';
+      x.font = '700 64px Georgia'; x.fillText('Gemeindehaus Birkental', 40, 110);
+      x.font = '36px Verdana'; x.fillText('Die Bibliothek bleibt am Montag geschlossen.', 40, 210); x.fillText('Rückgaben bitte in den Briefkasten legen.', 40, 262);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    fs.writeFileSync(file('aushang.png'), Buffer.from(png, 'base64'));
+    await page.evaluate((x) => window.__app.openPath(x), file('aushang.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'aushang.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    const blocks = await page.evaluate(async () => (await window.__app.editor.objects(0)).filter((o) => o.kind === 'text' && o.ocr).map((o) => ({ text: o.text, family: o.family, bold: o.bold, italic: o.italic, fonts: o.fonts, rect: o.rect })));
+    const head = blocks.find((b) => /Gemeindehaus/.test(b.text)); const body = blocks.find((b) => /Bibliothek/.test(b.text));
+    assert.ok(head && body, `paragraphs recognized: ${JSON.stringify(blocks.map((b) => b.text))}`);
+    const names = (b) => (b.fonts || []).map((f) => f.family);
+    assert.equal(names(head).length, 3, `three fonts to choose: ${JSON.stringify(head.fonts)}`);
+    assert.ok(names(head).includes('Georgia') && head.fonts.find((f) => f.family === 'Georgia').bold, `Georgia bold among the best: ${JSON.stringify(head.fonts)}`);
+    assert.ok(names(body).includes('Verdana'), `Verdana among the best: ${JSON.stringify(body.fonts)}`);
+    assert.equal(head.family, head.fonts[0].family, 'the best one is used');
+    // Select the paragraph: the choice appears; pointing at a font shows it in the image; a click uses it.
+    const [cx, cy] = await pagePt(0, (body.rect[0] + body.rect[2]) / 2, (body.rect[1] + body.rect[3]) / 2);
+    await page.mouse.click(cx, cy); await page.waitForSelector('#propbar .font-match');
+    const chips = await page.$$eval('#propbar .font-match', (els) => els.map((e) => [e.dataset.family, e.classList.contains('active')]));
+    assert.equal(chips.length, 3); assert.ok(chips[0][1], 'the font in use is marked');
+    const other = (await page.$$('#propbar .font-match'))[1];
+    await other.hover(); await page.waitForSelector('.edit .font-preview');
+    const prev = await page.$eval('.edit .font-preview', (e) => ({ text: e.textContent, font: e.style.font, bg: e.style.background }));
+    assert.ok(/Bibliothek/.test(prev.text) && prev.bg, `preview over the paragraph: ${JSON.stringify(prev)}`);
+    await page.mouse.move(5, 5); await wait(150);
+    assert.equal(await page.$('.edit .font-preview'), null, 'preview gone when the pointer leaves');
+    const n = await page.evaluate(() => window.__app.doc.undoStack.length);
+    await (await page.$$('#propbar .font-match'))[1].click();
+    await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, n, { timeout: 30000 }); await wait(600);
+    const now = await page.evaluate(async () => (await window.__app.editor.objects(0)).find((o) => o.kind === 'text' && /Bibliothek/.test(o.text)));
+    assert.equal(now.family, chips[1][0], 'set again in the chosen font');
+    const t = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((x) => x.str).join(' '));
+    assert.ok(/Bibliothek bleibt/.test(t) && /Gemeindehaus/.test(t), `text unchanged: ${t}`);
+    await shot('34-font-choice');
+    await page.evaluate(() => window.__app.tools.closeGroup());
+    await closeAll();
+  });
+  step('Text in images: larger text wraps before a logo, guide lines and warning; smaller text on stripes leaves no hole', async () => {
+    // Invented flyer: heading with a logo to its right and a paragraph below; a line on diagonal stripes further down.
+    const draw = (withSale) => {
+      const c = document.createElement('canvas'); c.width = 1200; c.height = 900; const x = c.getContext('2d');
+      x.fillStyle = '#ffffff'; x.fillRect(0, 0, 1200, 900);
+      const d = x.getImageData(0, 560, 1200, 340);
+      for (let y = 0; y < 340; y++) for (let k = 0; k < 1200; k++) { const p = (y * 1200 + k) * 4; const on = Math.sin(((k + y) / 16) * Math.PI * 2) > 0; d.data[p] = on ? 240 : 214; d.data[p + 1] = on ? 236 : 206; d.data[p + 2] = on ? 226 : 186; }
+      x.putImageData(d, 0, 560);
+      x.fillStyle = '#0e7c86'; x.fillRect(800, 50, 120, 95);
+      x.fillStyle = '#1d2b36'; x.font = '700 64px Arial'; x.fillText('Jahresbericht 2025', 60, 120);
+      x.fillStyle = '#333333'; x.font = '30px Georgia'; x.fillText('Zusammenfassung der wichtigsten Zahlen', 60, 200);
+      if (withSale) { x.fillStyle = '#2b2b2b'; x.font = '56px Verdana'; x.fillText('Grosser Ausverkauf', 60, 720); }
+      return c;
+    };
+    const png = await page.evaluate(`(${draw})(true).toDataURL('image/png').split(',')[1]`);
+    fs.writeFileSync(file('jahresbericht.png'), Buffer.from(png, 'base64'));
+    await page.evaluate((x) => window.__app.openPath(x), file('jahresbericht.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'jahresbericht.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    const blocks = async () => page.evaluate(async () => (await window.__app.editor.objects(0)).filter((o) => o.kind === 'text').map((o) => ({ text: o.text, rect: o.rect, size: o.size, ocr: !!o.ocr })));
+    const find = async (re) => (await blocks()).find((b) => re.test(b.text));
+    const head = await find(/Jahresbericht/); const sale = await find(/Ausverkauf/);
+    assert.ok(head && sale && await find(/Zusammenfassung/), `paragraphs recognized: ${JSON.stringify((await blocks()).map((b) => b.text))}`);
+    // Logo in page coordinates (image at 96 dpi: 0.75 pt per pixel, page height 675 pt).
+    const logoLeft = 800 * 0.75; const paraTop = 675 - (200 - 30 * 0.72) * 0.75;
+    // Select the heading: guide lines show the free space up to the logo and the paragraph below.
+    const [hx, hy] = await pagePt(0, (head.rect[0] + head.rect[2]) / 2, (head.rect[1] + head.rect[3]) / 2);
+    await page.mouse.click(hx, hy); await page.waitForSelector('.edit .eb-free');
+    const free = await page.evaluate(() => window.__app.editor.guide.free);
+    assert.ok(free[2] <= logoLeft + 1 && free[2] > head.rect[2], `free space ends at the logo: ${free.map(Math.round)} logo ${logoLeft}`);
+    assert.ok(free[1] >= paraTop - 2 && free[1] < head.rect[1], `free space ends above the paragraph: ${free.map(Math.round)} paragraph top ${Math.round(paraTop)}`);
+    // Typing a much longer heading turns the input field orange.
+    await page.mouse.dblclick(hx, hy); await page.waitForSelector('.eb-input');
+    await page.keyboard.press('End'); await page.keyboard.type(' und Ausblick auf 2026');
+    await page.waitForSelector('.eb-frame.over');
+    await page.keyboard.press('Escape'); await wait(100);
+    await page.evaluate(() => { const c = window.__app.editor.input; if (c) window.__app.editor.cancelInput(); });
+    // Larger heading (size field): it wraps before the logo, covers the paragraph below and DocPilot warns.
+    await page.mouse.click(5, 5); await wait(100);
+    await page.mouse.click(hx, hy); await page.waitForSelector('#propbar input[type=number]');
+    const n0 = await page.evaluate(() => window.__app.doc.undoStack.length);
+    await page.$eval('#propbar input[type=number]', (e, v) => { e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, String(Math.round(head.size * 1.5)));
+    await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, n0, { timeout: 30000 }); await wait(500);
+    const warn = await page.$$eval('.toast.warn', (els) => els.map((e) => e.textContent));
+    assert.ok(warn.some((t) => /lies over other content/.test(t)), `warning shown: ${JSON.stringify(warn)}`);
+    const big = await find(/Jahresbericht/);
+    assert.ok(big.rect[2] <= logoLeft + 1, `wrapped before the logo: ${big.rect.map(Math.round)}`);
+    assert.ok(/\n/.test(big.text) || big.rect[3] - big.rect[1] > head.size * 2.5, `on two lines: ${JSON.stringify(big.text)}`);
+    await page.evaluate(() => window.__app.doc.undo()); await wait(500);
+    assert.ok((await find(/Jahresbericht/)).rect[2] - head.rect[2] < 1, 'undo restores the heading');
+    // Smaller text on stripes: the freed area continues the stripes (compared with the flyer drawn without that line).
+    const [sx, sy] = await pagePt(0, (sale.rect[0] + sale.rect[2]) / 2, (sale.rect[1] + sale.rect[3]) / 2);
+    await page.mouse.click(5, 5); await wait(100);
+    await page.mouse.click(sx, sy); await page.waitForSelector('#propbar input[type=number]');
+    const n1 = await page.evaluate(() => window.__app.doc.undoStack.length);
+    await page.$eval('#propbar input[type=number]', (e, v) => { e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, String(Math.round(sale.size * 0.6)));
+    await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, n1, { timeout: 30000 }); await wait(500);
+    await page.evaluate(`window.__truth = (${draw})(false)`);
+    const hole = await page.evaluate(async () => {
+      const a = window.__app; const vb = a.viewer.viewport(0).viewBox;
+      const { canvas } = await a.viewer.renderToCanvas(0, (72 * 1200) / (vb[2] - vb[0]), { noAnnots: true });
+      const truth = window.__truth;
+      const g1 = canvas.getContext('2d').getImageData(0, 0, 1200, 900).data; const g2 = truth.getContext('2d').getImageData(0, 0, 1200, 900).data;
+      // The right part of the old line, where the smaller text no longer reaches; smoothed a little like the eye sees it.
+      let s = 0; let n = 0;
+      for (let y = 668; y < 736; y += 2) for (let x = 520; x < 690; x += 2) {
+        let d = 0; for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) for (let ch = 0; ch < 3; ch++) { const k = ((y + dy) * 1200 + x + dx) * 4 + ch; d += g1[k] - g2[k]; }
+        s += Math.abs(d) / 12; n++;
+      }
+      return s / n;
+    });
+    assert.ok(hole < 6, `no hole where the larger text was: ${hole.toFixed(1)}`);
+    await shot('35-larger-smaller');
+    await page.evaluate(() => window.__app.tools.closeGroup());
+    await closeAll();
+  });
+  step('Show original: the image as opened over the page, changed spots framed, undo and redo update the frames', async () => {
+    const MAC = process.platform === 'darwin'; const mod = MAC ? 'meta' : 'control';
+    // Keys as input of the window: only then do they reach the menu's shortcuts (see "App: reopen closed tab").
+    const sendKey = (keyCode, modifiers) => app.evaluate(async ({ BrowserWindow }, [k, m]) => {
+      const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().startsWith('app://'));
+      w.focus(); await new Promise((r) => setTimeout(r, 150));
+      for (const type of ['keyDown', 'keyUp']) w.webContents.sendInputEvent({ type, keyCode: k, modifiers: m });
+    }, [keyCode, modifiers]);
+    // A key that did not arrive (the test window lost the focus) is pressed once more; the log says where the focus was.
+    const pressUntil = async (keyCode, modifiers, ok) => {
+      await sendKey(keyCode, modifiers);
+      try { await page.waitForFunction(ok, null, { timeout: 4000 }); return; } catch { /* pressed once more below */ }
+      console.log(`  note: ${modifiers.join('+')}+${keyCode} did not arrive (focus: ${await page.evaluate(() => `${document.hasFocus()} ${document.activeElement?.tagName}.${document.activeElement?.className}`)}), pressed again`);
+      await page.evaluate(() => { document.activeElement?.blur?.(); window.__app.viewer.el.focus(); });
+      await sendKey(keyCode, modifiers);
+      await page.waitForFunction(ok, null, { timeout: 15000 });
+    };
+    const spots = () => page.evaluate(async () => (await window.__app.original.changes(window.__app.doc, 0)).map((r) => r.map(Math.round)));
+    await page.evaluate((x) => window.__app.openPath(x), file('jahresbericht.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'jahresbericht.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    assert.deepEqual(await spots(), [], 'nothing changed yet');
+    const sale = (await page.evaluate(async () => (await window.__app.editor.objects(0)).filter((o) => o.kind === 'text').map((o) => ({ text: o.text, rect: o.rect, size: o.size })))).find((b) => /Ausverkauf/.test(b.text));
+    const [sx, sy] = await pagePt(0, (sale.rect[0] + sale.rect[2]) / 2, (sale.rect[1] + sale.rect[3]) / 2);
+    await page.mouse.click(sx, sy); await page.waitForSelector('#propbar input[type=number]');
+    const n1 = await page.evaluate(() => window.__app.doc.undoStack.length);
+    await page.$eval('#propbar input[type=number]', (e, v) => { e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, String(Math.round(sale.size * 0.6)));
+    await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, n1, { timeout: 30000 }); await wait(300);
+    assert.deepEqual(await page.evaluate(() => window.__app.editor.lastNotes), [], 'smaller text: no warning');
+    // One frame, around the changed line (the heading and the rest of the stripes stay unmarked).
+    const changed = await spots();
+    assert.equal(changed.length, 1, `one changed spot: ${JSON.stringify(changed)}`);
+    const [c] = changed; const line = sale.rect;
+    assert.ok(c[0] <= line[0] + 4 && c[2] >= line[2] - 4 && c[1] >= line[1] - sale.size && c[3] <= line[3] + sale.size, `frame ${c} around the line ${line.map(Math.round)}`);
+    await page.waitForFunction(() => document.querySelectorAll('.orig-frame').length === 1, null, { timeout: 15000 });
+    // Show original (switch in the bar of "Edit PDF"): the old line is there again, and clicks do not reach the page.
+    await page.click('#propbar [data-show-original]');
+    await page.waitForSelector('.pv-page .orig-view.ready canvas');
+    const ink = await page.evaluate((r) => {
+      const v = window.__app.viewer; const n = v.node(0);
+      const right = [r[0] + (r[2] - r[0]) * 0.72, r[1], r[2], r[3]];
+      const css = v.rectToCss(0, right);
+      const count = (cv) => {
+        const k = cv.width / n.el.clientWidth;
+        const d = cv.getContext('2d').getImageData(Math.round(css.left * k), Math.round(css.top * k), Math.round(css.width * k), Math.round(css.height * k)).data;
+        let dark = 0; for (let p = 0; p < d.length; p += 4) if (d[p] * 0.3 + d[p + 1] * 0.59 + d[p + 2] * 0.11 < 90) dark++;
+        return dark;
+      };
+      return { orig: count(n.el.querySelector('.orig-view canvas')), now: count(n.canvas) };
+    }, line);
+    assert.ok(ink.orig > 80 && ink.now * 5 < ink.orig, `the original shows the end of the old line: ${JSON.stringify(ink)}`);
+    assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.orig-view'), [sx, sy]), 'editing pauses while the original is shown');
+    assert.equal(await page.$$eval('.orig-frame', (e) => e.length), 1, 'the frame is shown over the original too');
+    assert.equal(await page.$eval('#propbar [data-show-original]', (e) => e.getAttribute('aria-pressed')), 'true');
+    await shot('36-show-original');
+    // Back with the shortcut (Ctrl+Shift+O, on a Mac Shift+Cmd+O).
+    await page.focus('#viewer');
+    await pressUntil('O', [mod, 'shift'], () => !document.querySelector('.pv-page .orig-view'));
+    // Undo (Ctrl+Z, Cmd+Z): the change and its frame are gone; redo brings both back.
+    await page.evaluate((k) => { window.__undoTarget = k; }, n1);
+    await pressUntil('Z', [mod], () => window.__app.doc.undoStack.length === window.__undoTarget);
+    assert.deepEqual(await spots(), [], 'undo: no changed spot');
+    await page.waitForFunction(() => document.querySelectorAll('.orig-frame').length === 0);
+    if (MAC) await pressUntil('Z', ['meta', 'shift'], () => window.__app.doc.undoStack.length === window.__undoTarget + 1);
+    else await pressUntil('Y', ['control'], () => window.__app.doc.undoStack.length === window.__undoTarget + 1);
+    assert.equal((await spots()).length, 1, 'redo: the spot is framed again');
+    await page.waitForFunction(() => document.querySelectorAll('.orig-frame').length === 1, null, { timeout: 15000 });
+    // Outside "Edit PDF" there are no frames; "Show original" from the command search shows them with a note above the pages.
+    await page.evaluate(() => window.__app.tools.closeGroup()); await wait(200);
+    assert.equal(await page.$$eval('.orig-frame', (e) => e.length), 0, 'no frames outside Edit PDF');
+    await page.evaluate(() => window.__app.run('show-original'));
+    await page.waitForSelector('#orig-pill:not([hidden])'); await page.waitForSelector('.pv-page .orig-view.ready canvas');
+    await page.waitForFunction(() => document.querySelectorAll('.orig-frame').length === 1, null, { timeout: 15000 });
+    await page.click('#orig-pill .btn');
+    await page.waitForSelector('#orig-pill', { state: 'hidden' });
+    assert.equal(await page.$$eval('.pv-page .orig-view, .orig-frame', (e) => e.length), 0, 'back to the current state');
+    await closeAll();
+  });
+  step('Fonts that come with DocPilot: offered everywhere, recognized in images; the most similar font when the original is missing', async () => {
+    const fontsDir = path.join(root, 'assets', 'fonts');
+    // 1. The catalog has them, also where no such font is installed (Lato and Roboto may be installed already).
+    const fams = await page.evaluate(async () => (await window.dp.fonts()).families.filter((f) => f.bundled).map((f) => f.name));
+    for (const n of ['Montserrat', 'Montserrat SemiBold', 'Poppins', 'Playfair Display', 'Bebas Neue', 'Merriweather', 'Dancing Script', 'Oswald', 'Raleway', 'Nunito', 'Open Sans']) assert.ok(fams.includes(n), `${n} comes with DocPilot: ${fams.join(', ')}`);
+    // 2. A PDF whose font is not installed: "Gotham Book" (here Montserrat under that name). The bar names it and the
+    //    most similar font, Montserrat; changed text is set in Montserrat.
+    const d = await PDFDocument.create(); d.registerFontkit(fontkit);
+    const mf = await d.embedFont(fs.readFileSync(path.join(fontsDir, 'Montserrat', 'Montserrat-Regular.ttf')), { subset: true });
+    d.addPage([595, 842]).drawText('Herbstmarkt im Lindenhof', { x: 72, y: 740, size: 24, font: mf });
+    const d2 = await PDFDocument.load(await d.save());
+    for (const [, obj] of d2.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFDict)) continue;
+      for (const key of ['BaseFont', 'FontName']) {
+        const v = obj.get(PDFName.of(key));
+        if (v instanceof PDFName && /Montserrat/.test(v.asString())) obj.set(PDFName.of(key), PDFName.of(v.asString().slice(1).replace(/Montserrat-Regular/, 'Gotham-Book')));
+      }
+    }
+    fs.writeFileSync(file('gotham.pdf'), await d2.save());
+    await openFile(file('gotham.pdf'));
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    const blk = await page.evaluate(async () => (await window.__app.editor.objects(0)).find((o) => o.kind === 'text' && /Lindenhof/.test(o.text)));
+    assert.equal(blk.family, 'Montserrat', 'most similar font for Gotham'); assert.equal(blk.fontOrig, 'Gotham Book');
+    const [gx, gy] = await pagePt(0, (blk.rect[0] + blk.rect[2]) / 2, (blk.rect[1] + blk.rect[3]) / 2);
+    await page.mouse.click(gx, gy); await page.waitForSelector('#propbar .font-sub');
+    assert.match(await page.textContent('#propbar .font-sub'), /Original: Gotham Book \(not installed\) · Most similar font:/);
+    assert.equal(await page.$eval('#propbar .fp-input', (e) => e.value), 'Montserrat');
+    const n0 = await page.evaluate(() => window.__app.doc.undoStack.length);
+    await page.mouse.dblclick(gx, gy); await page.waitForSelector('.eb-input');
+    await page.keyboard.press('End'); await page.keyboard.type(' 2026');
+    await page.evaluate(() => window.__app.editor.commitInput());
+    await page.waitForFunction((k) => window.__app.doc.undoStack.length > k, n0, { timeout: 30000 }); await wait(300);
+    const out = await PDFDocument.load(await saveAs('gotham-changed.pdf'));
+    const names = []; for (const [, obj] of out.context.enumerateIndirectObjects()) if (obj instanceof PDFDict && obj.get(PDFName.of('BaseFont'))) names.push(obj.get(PDFName.of('BaseFont')).asString());
+    assert.ok(names.some((n) => /Montserrat/.test(n)), `changed text set in Montserrat: ${names.join(', ')}`);
+    assert.match(await textOf(await open(fs.readFileSync(file('gotham-changed.pdf'))), 1), /Lindenhof 2026/);
+    await page.evaluate(() => window.__app.tools.closeGroup()); await closeAll();
+    // 3. An image with text in fonts that come with DocPilot: recognized as these fonts (also on a computer without them).
+    const faces = { 'Poppins SemiBold': 'Poppins/Poppins-SemiBold.ttf', 'Open Sans': 'OpenSans/OpenSans-Regular.ttf' };
+    for (const [family, f] of Object.entries(faces)) {
+      await page.evaluate(async ({ family: n, data }) => { const face = new window.FontFace(n, Uint8Array.from(atob(data), (c) => c.charCodeAt(0))); await face.load(); document.fonts.add(face); }, { family, data: fs.readFileSync(path.join(fontsDir, f)).toString('base64') });
+    }
+    const flyer = await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 1240; c.height = 520; const x = c.getContext('2d');
+      x.fillStyle = '#ffffff'; x.fillRect(0, 0, 1240, 520);
+      x.fillStyle = '#3d2c8d'; x.font = '66px "Poppins SemiBold"'; x.fillText('Programmierkurs für Kinder', 70, 140);
+      x.fillStyle = '#333333'; x.font = '34px "Open Sans"'; x.fillText('In vier Nachmittagen zur ersten eigenen App.', 70, 240); x.fillText('Laptops stellen wir zur Verfügung.', 70, 288);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    fs.writeFileSync(file('kurs.png'), Buffer.from(flyer, 'base64'));
+    await page.evaluate((x) => window.__app.openPath(x), file('kurs.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'kurs.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    const rec = await page.evaluate(async () => (await window.__app.editor.objects(0)).filter((o) => o.kind === 'text' && o.ocr).map((o) => ({ text: o.text, family: o.family, fonts: (o.fonts || []).map((f) => f.family), approx: !!o.fontApprox })));
+    const head = rec.find((o) => /Programmierkurs/.test(o.text)); const body = rec.find((o) => /Nachmittagen/.test(o.text));
+    assert.ok(head && body, `read: ${JSON.stringify(rec.map((o) => o.text))}`);
+    assert.equal(head.family, 'Poppins SemiBold', `heading font: ${JSON.stringify(head)}`);
+    assert.ok(body.fonts.includes('Open Sans') || body.family === 'Open Sans', `body font among the best: ${JSON.stringify(body)}`);
+    assert.ok(!head.approx, 'the font fits exactly');
+    await shot('37-bundled-fonts');
+    await page.evaluate(() => window.__app.tools.closeGroup()); await closeAll();
+    // 4. The original font is missing (Consolas made unavailable for this test): no installed font matches exactly, the
+    //    bar says so and offers the most similar ones. Consolas is a Windows font.
+    if (process.platform === 'win32') {
+      const shotPng = await page.evaluate(() => {
+        const c = document.createElement('canvas'); c.width = 900; c.height = 160; const x = c.getContext('2d');
+        x.fillStyle = '#ffffff'; x.fillRect(0, 0, 900, 160);
+        x.fillStyle = '#333333'; x.font = '18px Consolas'; x.fillText('Pfad: C:\\Daten\\Projekte\\Beispiel', 24, 60);
+        return c.toDataURL('image/png').split(',')[1];
+      });
+      fs.writeFileSync(file('pfad.png'), Buffer.from(shotPng, 'base64'));
+      await page.evaluate(() => { globalThis.__hideFonts = ['consolas']; });
+      try {
+        await page.evaluate((x) => window.__app.openPath(x), file('pfad.png'));
+        await page.waitForFunction(() => window.__app.doc?.name === 'pfad.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+        await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+        const line = (await page.evaluate(async () => (await window.__app.editor.objects(0)).filter((o) => o.kind === 'text' && o.ocr).map((o) => ({ text: o.text, family: o.family, rect: o.rect, approx: !!o.fontApprox })))).find((o) => /Daten|Beispiel/.test(o.text));
+        assert.ok(line, 'the line is read');
+        assert.ok(line.approx && line.family !== 'Consolas', `no installed font fits exactly: ${JSON.stringify(line)}`);
+        const [lx, ly] = await pagePt(0, (line.rect[0] + line.rect[2]) / 2, (line.rect[1] + line.rect[3]) / 2);
+        await page.mouse.click(lx, ly); await page.waitForSelector('#propbar .font-sub');
+        assert.match(await page.textContent('#propbar .font-sub'), /No installed font matches exactly · Most similar font:/);
+      } finally { await page.evaluate(() => { globalThis.__hideFonts = null; }); }
+      await page.evaluate(() => window.__app.tools.closeGroup()); await closeAll();
+    }
+  });
+  step('Text in images: a very large heading on a poster is read (second reading, made smaller)', async () => {
+    // Invented poster: a heading of 150 pixels, white on a dark gradient (the first reading misses it or reads nonsense),
+    // and a smaller line below. Fonts that come with DocPilot, so the test also runs on a Mac.
+    const fontsDir = path.join(root, 'assets', 'fonts');
+    for (const [family, f] of Object.entries({ 'Bebas Neue': 'BebasNeue/BebasNeue-Regular.ttf', Oswald: 'Oswald/Oswald-Regular.ttf' })) {
+      await page.evaluate(async ({ family: n, data }) => { const face = new window.FontFace(n, Uint8Array.from(atob(data), (c) => c.charCodeAt(0))); await face.load(); document.fonts.add(face); }, { family, data: fs.readFileSync(path.join(fontsDir, f)).toString('base64') });
+    }
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 1240; c.height = 600; const x = c.getContext('2d');
+      const gr = x.createLinearGradient(0, 0, 0, 600); gr.addColorStop(0, '#1b0f3a'); gr.addColorStop(1, '#5b7fd1'); x.fillStyle = gr; x.fillRect(0, 0, 1240, 600);
+      x.fillStyle = '#ffffff'; x.font = '150px "Bebas Neue"'; x.fillText('SOMMERFEST 2027', 70, 200);
+      x.fillStyle = '#ffe9a8'; x.font = '46px Oswald'; x.fillText('Musik und Essen im Stadtpark', 70, 300);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    fs.writeFileSync(file('poster.png'), Buffer.from(png, 'base64'));
+    await page.evaluate((x) => window.__app.openPath(x), file('poster.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'poster.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    const text = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((i) => i.str).join(' '));
+    assert.match(text, /SOMMERFEST\s*2027/, `the heading is read: ${text}`);
+    assert.match(text, /Musik und Essen im Stadtpark/);
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    const head = (await page.evaluate(async () => (await window.__app.editor.objects(0)).filter((o) => o.kind === 'text' && o.ocr).map((o) => ({ text: o.text, family: o.family, size: o.size })))).find((o) => /SOMMERFEST/.test(o.text));
+    assert.equal(head.family, 'Bebas Neue', `font of the heading: ${JSON.stringify(head)}`);
+    // Size of the heading: 150 px in an image of 96 dpi are 112.5 pt.
+    assert.ok(Math.abs(head.size / 112.5 - 1) < 0.08, `size of the heading: ${head.size}`);
+    await shot('38-large-heading');
+    await page.evaluate(() => window.__app.tools.closeGroup()); await closeAll();
+  });
+  step('Text in images with an outline or a shadow: read, removed with the letters, changed text gets the same effects', async () => {
+    // Invented poster: a white heading with a black outline and a yellow line with a black shadow, on dark blue. Fonts
+    // that come with DocPilot, so the test also runs on a Mac.
+    const fontsDir = path.join(root, 'assets', 'fonts');
+    for (const [family, f] of Object.entries({ 'Poppins FX': 'Poppins/Poppins-Bold.ttf', 'Montserrat FX': 'Montserrat/Montserrat-Bold.ttf' })) {
+      await page.evaluate(async ({ family: n, data }) => { const face = new window.FontFace(n, Uint8Array.from(atob(data), (c) => c.charCodeAt(0))); await face.load(); document.fonts.add(face); }, { family, data: fs.readFileSync(path.join(fontsDir, f)).toString('base64') });
+    }
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 1240; c.height = 600; const x = c.getContext('2d');
+      x.fillStyle = '#1d3557'; x.fillRect(0, 0, 1240, 600);
+      x.font = '96px "Poppins FX"'; x.lineJoin = 'round';
+      x.strokeStyle = '#000000'; x.lineWidth = 10; x.strokeText('Sommerfest 2027', 70, 170);
+      x.fillStyle = '#ffffff'; x.fillText('Sommerfest 2027', 70, 170);
+      x.font = '60px "Montserrat FX"'; x.fillStyle = '#000000'; x.fillText('Eintritt frei', 75, 335);
+      x.fillStyle = '#ffd400'; x.fillText('Eintritt frei', 70, 330);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    fs.writeFileSync(file('effekte.png'), Buffer.from(png, 'base64'));
+    await page.evaluate((x) => window.__app.openPath(x), file('effekte.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'effekte.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    const text = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((i) => i.str).join(' '));
+    assert.match(text, /Sommerfest\s*2027/, `the heading with its outline is read: ${text}`);
+    assert.match(text, /Eintritt\s*frei/, `the line with its shadow is read: ${text}`);
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    // Change both: the effects are found in the image, removed with the letters and drawn again.
+    const change = (from, to) => page.evaluate(async ([a, b]) => {
+      const ed = window.__app.editor; const o = (await ed.objects(0)).find((x) => x.kind === 'text' && x.ocr && x.text.includes(a));
+      await ed.replaceText(o, 0, o.text.replace(a, b), null, {});
+      const n = (await ed.objects(0)).find((x) => x.kind === 'text' && !x.ocr && x.text.includes(b));
+      return n ? { text: n.text, shadow: n.shadow || null, outline: n.outline || null, color: n.color } : null;
+    }, [from, to]);
+    const head = await change('2027', '2028');
+    // 5 pixels of an image with 96 dpi are 3.75 pt.
+    assert.ok(head?.outline?.on && Math.abs(head.outline.width - 3.75) < 1.2 && Math.max(...head.outline.color) < 0.15, `outline of the heading: ${JSON.stringify(head)}`);
+    assert.ok(!head.shadow, 'the heading has no shadow');
+    assert.ok(Math.min(...head.color) > 0.9, `the letters stay white, not a mix with the outline: ${head.color}`);
+    const line = await change('frei', 'gratis');
+    assert.ok(line?.shadow?.on && Math.abs(line.shadow.dx - 3.75) < 1.2 && Math.abs(line.shadow.dy + 3.75) < 1.2 && Math.max(...line.shadow.color) < 0.15, `shadow of the line: ${JSON.stringify(line)}`);
+    assert.ok(!line.outline, 'the line has no outline');
+    // The text itself is there once (search, copy): the effects are shapes, not more text.
+    const after = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((i) => i.str).join(' '));
+    assert.equal((after.match(/2028/g) || []).length, 1, `the changed heading once: ${after}`);
+    assert.equal((after.match(/gratis/g) || []).length, 1, `the changed line once: ${after}`);
+    await shot('40-text-effects');
+    // The bar offers to switch the outline off (and on again): it stays remembered.
+    await page.evaluate(async () => { const ed = window.__app.editor; const o = (await ed.objects(0)).find((x) => x.kind === 'text' && !x.ocr && x.text.includes('2028')); ed.selected = { o, i: 0 }; ed.renderBar(); });
+    await page.waitForSelector('#propbar [data-effect="outline"].active');
+    await page.click('#propbar [data-effect="outline"]'); await idle();
+    let off = null;
+    for (let t = 0; t < 30 && !(off && !off.on); t++) {
+      await wait(200);
+      off = await page.evaluate(async () => (await window.__app.editor.objects(0)).find((x) => x.kind === 'text' && !x.ocr && x.text.includes('2028'))?.outline);
+    }
+    assert.ok(off && !off.on && off.width > 2, `outline switched off but remembered: ${JSON.stringify(off)}`);
+    await page.evaluate(() => window.__app.tools.closeGroup()); await closeAll();
+  });
+  step('AI package: download in Preferences, each file checked, then installed', async () => {
+    await page.evaluate(() => { window.__app.preferences('ai'); });
+    await page.waitForSelector('.ai-pack[data-state="missing"]');
+    assert.match(await page.textContent('.ai-status'), /Not installed/);
+    assert.match(await page.textContent('[data-ai-install]'), /Download and install \(55\.9 MB\)/);
+    // Without the developer's copy the test would download 56 MB from the internet: only the offer is checked then.
+    if (!fs.existsSync(path.join(root, 'ai-models'))) { console.log('         (no local copy of the AI package: download not tried)'); await page.click('.scrim .f .btn:not(.primary)'); return; }
+    // A file that is not the expected one (here the second): the download stops, nothing is installed.
+    const bad = path.join(work, 'bad-mirror');
+    fs.mkdirSync(path.join(bad, 'paddle-det'), { recursive: true });
+    fs.copyFileSync(path.join(root, 'ai-models', 'paddle-det', 'inference.onnx'), path.join(bad, 'paddle-det', 'inference.onnx'));
+    fs.writeFileSync(path.join(bad, 'paddle-det', 'inference.yml'), 'not the file');
+    const mirror = await app.evaluate((_e, dir) => { const was = process.env.DP_AI_MIRROR; process.env.DP_AI_MIRROR = dir; return was; }, bad);
+    await page.click('[data-ai-install]');
+    await page.waitForFunction(() => /did not work/.test(document.querySelector('.ai-status')?.textContent || ''), null, { timeout: 30000 });
+    assert.match(await page.textContent('.ai-status'), /inference\.yml is not the expected file.*Nothing was changed/);
+    assert.ok(!fs.existsSync(path.join(work, 'ai')) && !fs.existsSync(path.join(work, 'ai.download')), 'nothing installed, nothing left over');
+    await app.evaluate((_e, dir) => { process.env.DP_AI_MIRROR = dir; }, mirror);
+    await page.click('[data-ai-install]');
+    await page.waitForSelector('.ai-pack[data-state="installed"]', { timeout: 60000 });
+    assert.match(await page.textContent('.ai-status'), /Installed \(55\.9 MB\)/);
+    for (const f of ['ABOUT.txt', 'ort/LICENSE', 'paddle-det/LICENSE', 'migan/LICENSE', 'migan/migan_pipeline_v2.onnx']) assert.ok(fs.existsSync(path.join(work, 'ai', f)), `installed: ${f}`);
+    assert.ok(!fs.existsSync(path.join(work, 'ai.download')), 'the download folder is gone');
+    await shot('42-ai-package-installed');
+    await page.click('.scrim .f .btn:not(.primary)');
+  });
+  step('AI package (if installed): a heading with an outline on a photo is read, and changed without a patch', async () => {
+    // Only with the optional AI package (installed by the step before from the developer's copy).
+    if (!fs.existsSync(path.join(work, 'ai', 'paddle-rec-latin', 'inference.onnx'))) { console.log('         (AI package not installed: skipped)'); return; }
+    const fontsDir = path.join(root, 'assets', 'fonts');
+    await page.evaluate(async ({ data }) => { const face = new window.FontFace('Oswald AI', Uint8Array.from(atob(data), (c) => c.charCodeAt(0))); await face.load(); document.fonts.add(face); }, { data: fs.readFileSync(path.join(fontsDir, 'Oswald', 'Oswald-Bold.ttf')).toString('base64') });
+    // Invented photo: sky with soft clouds, a white heading with a black outline over it.
+    const png = await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 1240; c.height = 620; const x = c.getContext('2d');
+      const gr = x.createLinearGradient(0, 0, 0, 620); gr.addColorStop(0, '#3f7fd0'); gr.addColorStop(1, '#a9cdf0'); x.fillStyle = gr; x.fillRect(0, 0, 1240, 620);
+      x.filter = 'blur(18px)'; x.fillStyle = 'rgba(255,255,255,0.85)';
+      for (const [cx, cy, rx, ry] of [[220, 120, 170, 55], [600, 160, 220, 60], [980, 90, 160, 50], [420, 420, 240, 70], [1000, 450, 200, 60]]) { x.beginPath(); x.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); x.fill(); }
+      x.filter = 'none';
+      x.font = '100px "Oswald AI"'; x.lineJoin = 'round'; x.strokeStyle = '#000000'; x.lineWidth = 10; x.strokeText('Ausflug ins Grüne', 70, 190);
+      x.fillStyle = '#ffffff'; x.fillText('Ausflug ins Grüne', 70, 190);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    fs.writeFileSync(file('ki-foto.png'), Buffer.from(png, 'base64'));
+    await page.evaluate((x) => window.__app.openPath(x), file('ki-foto.png'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'ki-foto.png'); await page.evaluate(() => window.__app.doc.scanCheck); await idle(); await fitPage();
+    // Wait until text recognition has finished (the first use loads the package's models).
+    let text = '';
+    for (let k = 0; k < 120 && !/Ausflug/.test(text); k++) {
+      if (k) await wait(500);
+      text = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((i) => i.str).join(' '));
+    }
+    assert.match(text, /Ausflug\s+ins\s+Gr[üu]ne/, `the heading on the photo is read: ${text}`);
+    // Changed: the letters, their outline and the clouds behind them; the spot is filled by the package (no hint).
+    await group('edit'); await page.waitForSelector('.eb'); await wait(300);
+    const notes = await page.evaluate(async () => {
+      const ed = window.__app.editor; const o = (await ed.objects(0)).find((x) => x.kind === 'text' && x.ocr && /Ausflug/.test(x.text));
+      await ed.replaceText(o, 0, o.text.replace(/Gr[üu]ne/, 'Blaue'), null, {});
+      return ed.lastNotes || [];
+    });
+    assert.ok(!notes.includes('background'), `no hint that the background may show: ${notes}`);
+    const after = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((i) => i.str).join(' '));
+    assert.match(after, /Ausflug\s+ins\s+Blaue/);
+    await shot('41-ai-package');
+    await page.evaluate(() => window.__app.tools.closeGroup()); await closeAll();
+    // Removed in Preferences: gone from the folder, offered again.
+    await page.evaluate(() => { window.__app.preferences('ai'); });
+    await page.waitForSelector('.ai-pack[data-state="installed"]');
+    await page.click('[data-ai-remove]');
+    await page.waitForSelector('.ai-pack[data-state="missing"]');
+    assert.ok(!fs.existsSync(path.join(work, 'ai')), 'the package folder is removed');
+    await page.click('.scrim .f .btn:not(.primary)');
+  });
+  step('Phone photo of a sheet on a table: offered, straightened with even light, saved without touching the photo', async () => {
+    // Invented flyer, photographed turned on a wooden table, light falling off to the right (JPEG).
+    const jpg = await page.evaluate(() => {
+      const f = document.createElement('canvas'); f.width = 1000; f.height = 700; const g = f.getContext('2d');
+      g.fillStyle = '#fbf7ee'; g.fillRect(0, 0, 1000, 700);
+      g.fillStyle = '#7a2318'; g.font = 'bold 64px Arial'; g.fillText('Flohmarkt im Hof', 60, 130);
+      g.fillStyle = '#333333'; g.font = '34px Georgia'; g.fillText('Samstag von 9 bis 15 Uhr', 60, 220);
+      const c = document.createElement('canvas'); c.width = 1400; c.height = 1050; const x = c.getContext('2d');
+      x.fillStyle = '#7a5c3e'; x.fillRect(0, 0, 1400, 1050);
+      x.translate(700, 525); x.rotate(-0.07); x.drawImage(f, -500, -350); x.setTransform(1, 0, 0, 1, 0, 0);
+      const gr = x.createLinearGradient(0, 0, 1400, 0); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.25)');
+      x.fillStyle = gr; x.fillRect(0, 0, 1400, 1050);
+      return c.toDataURL('image/jpeg', 0.9).split(',')[1];
+    });
+    const photoBytes = Buffer.from(jpg, 'base64');
+    fs.writeFileSync(file('tisch.jpg'), photoBytes);
+    await page.evaluate((x) => window.__app.openPath(x), file('tisch.jpg'));
+    await page.waitForFunction(() => window.__app.doc?.name === 'tisch.jpg'); await page.evaluate(() => window.__app.doc.scanCheck); await idle();
+    await page.waitForSelector('#doc-banner:not([hidden])');
+    assert.match(await page.textContent('#doc-banner'), /sheet at an angle/, 'the note offers to straighten');
+    // (The button of the note opens the dialog; its result is kept to wait for the straightening and reading.)
+    await page.evaluate(() => { const b = document.querySelector('#doc-banner .btn.primary'); const t = window.__app.tools; const orig = t.perspectiveDialog.bind(t); t.perspectiveDialog = (...a) => { window.__p = orig(...a).catch((e) => `error: ${e.message}`); t.perspectiveDialog = orig; return window.__p; }; b.click(); });
+    await page.waitForSelector('.scrim .pq-stage');
+    assert.equal(await page.$eval('.scrim [data-even-light]', (e) => e.checked), true, 'light and shadows are evened out by default');
+    await page.click('.scrim [role="alertdialog"] .btn.primary');
+    assert.equal(await page.evaluate(() => window.__p), true, 'straightened and read again'); await idle(); await wait(300);
+    const v = await page.evaluate(() => window.__app.doc.pages[0].view);
+    assert.ok(Math.abs((v[2] - v[0]) / (v[3] - v[1]) - 1000 / 700) < 0.04, `the flyer's proportions: ${v}`);
+    const text = await page.evaluate(async () => (await window.__app.doc.pageText(0)).items.map((i) => i.str).join(' '));
+    assert.match(text, /Flohmarkt im Hof/); assert.match(text, /Samstag von 9 bis 15 Uhr/);
+    assert.ok(await page.evaluate(() => { const b = document.querySelector('#doc-banner'); return b.hidden || !/angle/.test(b.textContent); }), 'the note is gone');
+    await shot('39-straightened-photo');
+    // Save: under a new name; the photo itself stays as it was.
+    await setDialogs({ save: file('tisch-straightened.jpg') });
+    await page.evaluate(() => window.__app.save()); await idle(); await wait(300);
+    assert.ok(fs.existsSync(file('tisch-straightened.jpg')), 'saved under a new name');
+    assert.ok(fs.readFileSync(file('tisch.jpg')).equals(photoBytes), 'the photo itself is unchanged');
     await closeAll();
   });
   step('Compress, compare, measure, reports', async () => {
@@ -2905,7 +3531,9 @@ async function editedBlockFixture(name) {
     const before = errors.length;
     try {
       await limited(fn());
-      const newErr = errors.slice(before).filter((e) => !/Failed to load resource.*favicon/i.test(e));
+      // Not errors of DocPilot: Tesseract's own warnings when an edge in a photo (a table edge) looks like a thin line of
+      // text ("Image too small to scale", "Line cannot be recognized").
+      const newErr = errors.slice(before).filter((e) => !/Failed to load resource.*favicon/i.test(e) && !/Image too small to scale|Line cannot be recognized/.test(e));
       if (newErr.length) throw new Error(`Errors in the console:\n${newErr.join('\n')}`);
       console.log(`  OK     ${name}`);
     } catch (e) {

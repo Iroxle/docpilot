@@ -37,7 +37,15 @@ import * as snap from '../src/pdf/snap.js';
 import * as docfonts from '../src/pdf/docfonts.js';
 import * as a11y from '../src/pdf/a11y.js';
 import * as scanfix from '../src/pdf/scanfix.js';
+import * as space from '../src/pdf/space.js';
+import * as effects from '../src/pdf/effects.js';
+import * as aitext from '../src/pdf/aitext.js';
+import aiFiles from '../electron/ai-files.js';
+import crypto from 'node:crypto';
+import * as changes from '../src/pdf/changes.js';
 import * as xfa from '../src/pdf/xfa.js';
+import * as tiff from '../src/pdf/tiff.js';
+import fontshape from '../electron/fontshape.js';
 import * as xml from '../src/pdf/xml.js';
 
 const readFont = async (f) => { try { return new Uint8Array(fs.readFileSync(`C:/Windows/Fonts/${f}`)); } catch { return null; } };
@@ -604,6 +612,144 @@ test('Remove text from scan: background, lines and color', async () => {
   const flat = { data: new Uint8ClampedArray(40 * 20 * 4).fill(240), width: 40, height: 20 };
   assert.equal(inpaint.eraseText(flat, [[2, 2, 30, 15]]).erased, 0);
 });
+test('Remove text on gradients and patterns: the background continues, a hint where it cannot', async () => {
+  const make = (W, H, f) => { const data = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const c = f(x, y); const p = (y * W + x) * 4; data[p] = c[0]; data[p + 1] = c[1]; data[p + 2] = c[2]; data[p + 3] = 255; } return { data, width: W, height: H }; };
+  const ink = (img, boxes, c) => { for (const [x0, y0, x1, y1] of boxes) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const p = (y * img.width + x) * 4; img.data[p] = c[0]; img.data[p + 1] = c[1]; img.data[p + 2] = c[2]; } };
+  const letters = (x, y) => [[x, y, x + 6, y + 30], [x + 14, y, x + 20, y + 30], [x + 6, y + 12, x + 14, y + 18], [x + 30, y + 8, x + 36, y + 30], [x + 44, y, x + 50, y + 30]];
+  const diff = (a, truth, r) => { let s = 0; let n = 0; for (let y = r[1]; y < r[3]; y++) for (let x = r[0]; x < r[2]; x++) { const p = (y * a.width + x) * 4; s += Math.abs(a.data[p] - truth.data[p]) + Math.abs(a.data[p + 1] - truth.data[p + 1]) + Math.abs(a.data[p + 2] - truth.data[p + 2]); n += 3; } return s / n; };
+  // Horizontal gradient from orange to pink: the filled spot follows it (before: a flat patch of the middle color).
+  const grad = (x) => [255 - x * 0.3, 154 - x * 0.35, 60 + x * 0.25];
+  const g = make(400, 120, (x) => grad(x)); const gTruth = make(400, 120, (x) => grad(x));
+  ink(g, letters(150, 45), [255, 255, 255]);
+  const rg = inpaint.eraseText(g, [[148, 43, 202, 77]]);
+  assert.ok(rg.erased > 300 && !rg.warn, `gradient: ${rg.erased} ${JSON.stringify(rg.warn)}`);
+  assert.ok(diff(g, gTruth, [146, 41, 204, 79]) < 3, `gradient continues: ${diff(g, gTruth, [146, 41, 204, 79]).toFixed(2)}`);
+  // Diagonal stripes (period 12): the stripes run through the spot (before: smeared).
+  const stripe = (x, y) => (Math.sin(((x + y) / 12) * Math.PI * 2) > 0 ? [235, 228, 210] : [205, 196, 172]);
+  const st = make(400, 160, stripe); const stTruth = make(400, 160, stripe);
+  ink(st, letters(170, 60), [30, 30, 30]);
+  const rs = inpaint.eraseText(st, [[168, 58, 222, 92]]);
+  assert.ok(!rs.warn, `stripes: no hint ${JSON.stringify(rs.warn)}`);
+  assert.ok(diff(st, stTruth, [166, 56, 224, 94]) < 4, `stripes continue: ${diff(st, stTruth, [166, 56, 224, 94]).toFixed(2)}`);
+  // Coarse, strong structure without a fitting source nearby (tiny picture): DocPilot says the spot may be visible.
+  let seed = 3; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const blobs = make(64, 40, () => { const v = rnd() < 0.5 ? 60 : 200; return [v, v, v]; });
+  ink(blobs, [[20, 8, 44, 32]], [255, 0, 0]);
+  const rb = inpaint.eraseText(blobs, [[18, 6, 46, 34]]);
+  assert.ok(rb.warn && rb.warn.score >= inpaint.VISIBLE, `hint for a spot that cannot be rebuilt: ${JSON.stringify(rb)}`);
+});
+test('Free space around text: neighbors, wrapping limit, pixels', () => {
+  // Heading at the top left, logo to its right, paragraph below, page bounds 18..577.
+  const head = [70, 700, 300, 730]; const logo = [400, 690, 460, 740]; const para = [70, 640, 500, 680];
+  const free = space.freeArea(head, [logo, para], [18, 0, 577, 842]);
+  assert.deepEqual(free.map(Math.round), [18, 680, 400, 842], 'free up to the logo and the paragraph');
+  assert.deepEqual(space.covered([70, 690, 420, 730], [logo, para]), [logo], 'a wider heading covers the logo');
+  assert.equal(space.covered([70, 678, 300, 730], [para], 3).length, 0, 'touching by a sliver does not count');
+  // Pixels: a dark square on a white page is found, the block itself is left out; a noisy photo is not calm.
+  const W = 120; const H = 60; const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  for (let y = 10; y < 40; y++) for (let x = 80; x < 110; x++) { const p = (y * W + x) * 4; data[p] = 20; data[p + 1] = 120; data[p + 2] = 130; }
+  for (let y = 20; y < 30; y++) for (let x = 5; x < 40; x++) { const p = (y * W + x) * 4; data[p] = data[p + 1] = data[p + 2] = 0; }
+  const boxes = space.inkBoxes({ data, width: W, height: H }, [255, 255, 255], 4, [[0, 15, 45, 35]]);
+  assert.equal(boxes.length, 1); assert.ok(boxes[0][0] >= 76 && boxes[0][0] <= 80 && boxes[0][2] >= 108, `logo box ${boxes[0]}`);
+  const noisy = new Uint8ClampedArray(W * H * 4).map((v, k) => (k % 4 === 3 ? 255 : (k * 7919) % 256));
+  assert.equal(space.inkBoxes({ data: noisy, width: W, height: H }, [128, 128, 128], 4), null);
+});
+test('Show original: changed spots found, pages followed through moves and deletions', () => {
+  // A page (200 x 100 pixels): a word changed at the left, a line changed at the right; the whole image stored again
+  // as JPEG (small differences everywhere) must not count.
+  const W = 200; const H = 100;
+  const a = new Uint8ClampedArray(W * H * 4).fill(255); const b = new Uint8ClampedArray(W * H * 4).fill(255);
+  for (let k = 0; k < W * H; k++) { const n = ((k * 7919) % 13) - 6; b[k * 4] = 255 - Math.abs(n); b[k * 4 + 1] = 250 + (n % 5); b[k * 4 + 2] = 249; }
+  const ink = (img, x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if ((x + y) % 3) { const p = (y * W + x) * 4; img[p] = img[p + 1] = img[p + 2] = 30; } };
+  ink(a, 10, 20, 50, 32); ink(b, 10, 20, 34, 32);
+  ink(a, 120, 60, 190, 70);
+  const found = changes.changedBoxes(a, b, W, H);
+  assert.equal(found.length, 2, `two spots: ${JSON.stringify(found)}`);
+  const left = found.find((x) => x[0] < 100); const right = found.find((x) => x[0] >= 100);
+  assert.ok(left[0] >= 30 && left[0] <= 36 && left[2] >= 48 && left[1] >= 16 && left[3] <= 36, `the part of the word that changed: ${left}`);
+  assert.ok(right[0] >= 116 && right[2] >= 188 && right[1] >= 56 && right[3] <= 72, `the line: ${right}`);
+  assert.deepEqual(changes.changedBoxes(b, b, W, H), [], 'nothing changed');
+  // Two pieces whose frames would overlap become one.
+  assert.deepEqual(changes.mergeBoxes([[0, 0, 10, 10], [8, 8, 20, 20], [40, 0, 50, 5]]), [[0, 0, 20, 20], [40, 0, 50, 5]]);
+  // Pages: delete page 2 of 4 (index 1), then move the last page to the front, then add a blank page at the end.
+  let map = changes.mapOriginal(null, [0, 2, 3]);
+  assert.deepEqual(map, [0, 2, 3]);
+  map = changes.mapOriginal(map, [2, 0, 1]);
+  assert.deepEqual(map, [3, 0, 2]);
+  map = changes.mapOriginal(map, [0, 1, 2, -1]);
+  assert.deepEqual(map, [3, 0, 2, -1], 'the new page is not in the original');
+  // Changed pages: text changed on page 2, then the last page moved to the front, then a page added at the end.
+  let t = changes.touchPages(new Set(), null, [1]);
+  assert.deepEqual([...t], [1]);
+  t = changes.touchPages(t, [2, 0, 1], null);
+  assert.deepEqual([...t], [2], 'the changed page moved along');
+  t = changes.touchPages(t, [0, 1, 2, -1], null);
+  assert.deepEqual([...t].sort(), [2, 3], 'an added page counts as changed');
+  assert.equal(changes.touchPages(t, null, null), null, 'a change on unknown pages: compare them all');
+});
+test('Text recognition: very large headings are found and prepared for a second reading', () => {
+  // A page (dark text on light): a large heading of six "letters" (bars 120 px high with gaps), two lines of small text
+  // that were read (their boxes), and a solid square (a logo).
+  const W = 900; const H = 500; const g = new Uint8ClampedArray(W * H).fill(255);
+  const fill = (x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) g.fill(0, y * W + x0, y * W + x1); };
+  for (let k = 0; k < 6; k++) { const x = 40 + k * 70; fill(x, 40, x + 18, 160); fill(x, 40, x + 50, 58); fill(x, 92, x + 40, 106); }
+  const small = [[40, 220, 400, 244], [40, 260, 380, 284]];
+  for (const [x0, y0, x1, y1] of small) for (let x = x0; x < x1; x += 12) fill(x, y0 + 4, x + 7, y1 - 4);
+  fill(600, 250, 760, 410);
+  const areas = ocrlayout.largeUnread({ g, width: W, height: H }, small, 80);
+  assert.equal(areas.length, 1, `one area: ${JSON.stringify(areas)}`);
+  const [a] = areas;
+  assert.ok(a[0] <= 40 && a[2] >= 440 && a[1] <= 40 && a[3] >= 160 && a[3] < 220, `the heading: ${a}`);
+  assert.deepEqual(ocrlayout.largeUnread({ g, width: W, height: H }, [...small, [30, 30, 460, 170]], 80), [], 'nothing left once the heading was read');
+  // A cut-out of a heading: white letters on a gradient from dark blue to light blue; and dark letters on light paper.
+  const make = (bg, ink) => {
+    const w = 300; const h = 100; const d = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4; const c = bg(y / (h - 1));
+      const letter = y >= 25 && y < 75 && x >= 30 && x < 270 && (x - 30) % 40 < 26;
+      const v = letter ? ink : c;
+      d[p] = v[0]; d[p + 1] = v[1]; d[p + 2] = v[2]; d[p + 3] = 255;
+    }
+    return { data: d, width: w, height: h };
+  };
+  for (const [name, img] of [['light on a gradient', make((t) => [20 + 60 * t, 30 + 80 * t, 90 + 140 * t], [255, 255, 255])], ['dark on paper', make(() => [245, 240, 228], [40, 30, 25])]]) {
+    const m = ocrlayout.headingMask(img, 20);
+    assert.ok(m, name);
+    let hit = 0; let letters = 0; let wrong = 0; let bg = 0;
+    for (let y = 0; y < 100; y++) for (let x = 0; x < 300; x++) {
+      const letter = y >= 25 && y < 75 && x >= 30 && x < 270 && (x - 30) % 40 < 26;
+      if (letter) { letters++; if (m.g[y * 300 + x] === 0) hit++; } else { bg++; if (m.g[y * 300 + x] === 0) wrong++; }
+    }
+    assert.ok(hit / letters > 0.98 && wrong / bg < 0.01, `${name}: letters ${(hit / letters).toFixed(3)}, background marked ${(wrong / bg).toFixed(3)}`);
+  }
+});
+test('Text recognition: columns with a narrow gap, large light headings', () => {
+  // Three lines read across two columns (gap of 0.7 font sizes at the same place), one already split.
+  const w = (x0, x1, y, t) => ({ text: t, box: [x0, y, x1, y + 50] });
+  const segs = [
+    Object.assign([w(100, 300, 0, 'Nach'), w(320, 700, 0, 'Fussgänger-'), w(749, 820, 0, 'Die'), w(840, 1000, 0, 'Kosten')], { s0: 70, line: 1 }),
+    Object.assign([w(100, 660, 90, 'worden.'), w(680, 720, 90, 'Die'), w(780, 1000, 90, 'Franken')], { s0: 70, line: 2 }),
+    Object.assign([w(100, 560, 180, 'täglich')], { s0: 70, line: 3 }),
+    Object.assign([w(750, 1000, 180, 'Eröffnungsfest')], { s0: 70, line: 3 }),
+  ];
+  ocrlayout.splitAtGutters(segs, [{ line: 3, a: 560, b: 750, yc: 205, s0: 70 }]);
+  assert.deepEqual(segs.map((s) => s.map((x) => x.text).join(' ')), ['Nach Fussgänger-', 'Die Kosten', 'worden. Die', 'Franken', 'täglich', 'Eröffnungsfest']);
+  // A normal paragraph with ordinary spaces stays as it is.
+  const plain = [Object.assign([w(100, 200, 0, 'a'), w(220, 300, 0, 'b')], { s0: 70, line: 1 }), Object.assign([w(100, 210, 90, 'c'), w(228, 300, 90, 'd')], { s0: 70, line: 2 })];
+  ocrlayout.splitAtGutters(plain);
+  assert.equal(plain.length, 2);
+  // Large white bold letters ("H", strokes of 30 pixels) on blue: the inside of the thick strokes counts as text, not as
+  // background. Before, 57 % of the letter area came out inverted; it is less now, but not yet nothing.
+  const W = 1000; const H = 300; const data = new Uint8ClampedArray(W * H * 4); const ink = [];
+  for (let k = 0; k < W * H; k++) { data[k * 4] = 60; data[k * 4 + 1] = 110; data[k * 4 + 2] = 200; data[k * 4 + 3] = 255; }
+  for (let x0 = 60; x0 + 84 < W - 60; x0 += 114) for (let y = 60; y < 240; y++) for (let x = x0; x < x0 + 84; x++) {
+    if (x < x0 + 30 || x >= x0 + 54 || (y >= 135 && y < 165)) { const p = (y * W + x) * 4; data[p] = data[p + 1] = data[p + 2] = 255; ink.push(y * W + x); }
+  }
+  const N = ocrlayout.normalizeForOcr({ data, width: W, height: H });
+  const inverted = ink.filter((q) => N.g[q] > 128).length / ink.length;
+  assert.ok(inverted < 0.45, `share of the letters read as background: ${Math.round(inverted * 100)} %`);
+  assert.ok(N.g[20 * W + 500] > 200, 'the blue around them is background');
+});
 test('Invisible text from text recognition is detected', async () => {
   const d = await PDFDocument.create(); d.registerFontkit((await import('@cantoo/fontkit')).default);
   const b0 = await (d.addPage([595, 842]), d.save());
@@ -690,7 +836,7 @@ test('Text recognition: dark background, bullets, ±, punctuation, paragraphs', 
   const marks = [...new Set(r.items.filter((x) => x.kind === 'text').map((x) => x.mark))];
   assert.equal(marks.length, 2, 'two paragraphs');
   assert.ok(marks.every((m) => /^ocr/.test(m) && r.ocr.has(m)));
-  assert.deepEqual(r.ocr.get(marks[1]), { font: 'Segoe UI', bold: true, tz: 97.5 });
+  assert.deepEqual(r.ocr.get(marks[1]), { font: 'Segoe UI', bold: true, italic: false, tz: 97.5, fonts: null, approx: false });
   const pdf = await open(b);
   const strs = (await (await pdf.getPage(1)).getTextContent()).items.map((x) => x.str);
   assert.ok(strs.some((s) => /^All\s/.test(s)) || strs.join('').includes('All words'), `space after "All": ${JSON.stringify(strs)}`);
@@ -1858,6 +2004,212 @@ test('Enhance scans: even lighting, black and white, specks; phone photos: find 
   assert.equal(scanfix.detectDocument({ width: 100, height: 100, data: new Uint8ClampedArray(40000).fill(128) }), null, 'nothing found on a plain picture');
   assert.equal(scanfix.orderQuad([[0, 0], [10, 0], [5, 0], [0, 10]]), null);
 });
+/**
+ * A line of letters (H shapes, like bold capitals) with an optional outline (a band of width pixels around them) and
+ * shadow (the letters with their outline, shifted), soft edges of one pixel. Returns { img, rects, bg }.
+ */
+function effectSample({ bg, text, outline = null, shadow = null, noise = 0 }) {
+  const W = 320; const H = 120; const S = 2; // drawn at twice the size and averaged: soft edges
+  const BW = W * S; const BH = H * S;
+  const isLetter = (x, y) => {
+    for (let k = 0; k < 6; k++) {
+      const u = (x - 30 - k * 44) / 30; const v = (y - 30) / 56;
+      if (u >= 0 && u <= 1 && v >= 0 && v <= 1 && (u < 0.22 || u > 0.78 || (v > 0.42 && v < 0.6))) return true;
+    }
+    return false;
+  };
+  const letter = new Uint8Array(BW * BH);
+  for (let Y = 0; Y < BH; Y++) for (let X = 0; X < BW; X++) letter[Y * BW + X] = isLetter((X + 0.5) / S, (Y + 0.5) / S) ? 1 : 0;
+  // Distance from the letters (chamfer, in pixels of the large picture): the outline is what lies within its width.
+  const dist = new Float32Array(BW * BH).fill(1e9);
+  for (let k = 0; k < dist.length; k++) if (letter[k]) dist[k] = 0;
+  const pass = (ys, xs, nb) => { for (const Y of ys) for (const X of xs) { const k = Y * BW + X; for (const [dx, dy, c] of nb) { const x = X + dx; const y = Y + dy; if (x >= 0 && y >= 0 && x < BW && y < BH) dist[k] = Math.min(dist[k], dist[y * BW + x] + c); } } };
+  const up = [...Array(BH).keys()]; const across = [...Array(BW).keys()];
+  pass(up, across, [[-1, 0, 1], [0, -1, 1], [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2]]);
+  pass([...up].reverse(), [...across].reverse(), [[1, 0, 1], [0, 1, 1], [1, 1, Math.SQRT2], [-1, 1, Math.SQRT2]]);
+  const ow = outline ? outline.width * S : 0;
+  const shape = (X, Y) => X >= 0 && Y >= 0 && X < BW && Y < BH && dist[Y * BW + X] <= ow;
+  const big = new Float32Array(BW * BH * 3);
+  for (let Y = 0; Y < BH; Y++) for (let X = 0; X < BW; X++) {
+    let c = bg;
+    if (shadow && shape(X - shadow.dx * S, Y - shadow.dy * S)) c = shadow.color;
+    if (outline && dist[Y * BW + X] <= ow) c = outline.color;
+    if (letter[Y * BW + X]) c = text;
+    big.set(c, (Y * BW + X) * 3);
+  }
+  let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    for (let ch = 0; ch < 3; ch++) {
+      let sum = 0; for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) sum += big[((y * S + j) * BW + x * S + i) * 3 + ch];
+      data[(y * W + x) * 4 + ch] = sum / (S * S) + (noise ? (rnd() - 0.5) * noise : 0);
+    }
+    data[(y * W + x) * 4 + 3] = 255;
+  }
+  return { img: { data, width: W, height: H }, rects: [[28, 28, 162, 88], [160, 28, 296, 88]], bg };
+}
+
+test('Text effects: shadow and outline found in the pixels and removed with the letters', () => {
+  const cases = [
+    ['plain text', { bg: [255, 255, 255], text: [20, 20, 20] }, null, null],
+    ['white with a yellow outline on blue', { bg: [40, 60, 160], text: [255, 255, 255], outline: { width: 3, color: [250, 220, 0] } }, null, 3],
+    ['red with a gray shadow', { bg: [255, 255, 255], text: [200, 30, 30], shadow: { dx: 4, dy: 4, color: [120, 120, 120] } }, [4, 4], null],
+    ['white on light, dark outline and shadow', { bg: [255, 238, 205], text: [255, 255, 255], outline: { width: 3, color: [29, 53, 87] }, shadow: { dx: 4, dy: 4, color: [29, 53, 87] } }, [4, 4], 3],
+    ['shadow up and to the left', { bg: [20, 20, 20], text: [255, 255, 255], shadow: { dx: -3, dy: -5, color: [200, 0, 0] } }, [-3, -5], null],
+  ];
+  for (const [name, o, sh, ow] of cases) {
+    const { img, rects, bg } = effectSample(o);
+    const fx = effects.detectEffects(img, rects);
+    if (sh) assert.ok(fx.shadow && Math.hypot(fx.shadow.dx - sh[0], fx.shadow.dy - sh[1]) <= 1.5, `${name}: shadow ${JSON.stringify(fx.shadow)}`);
+    else assert.equal(fx.shadow, null, `${name}: no shadow`);
+    if (ow) assert.ok(fx.outline && Math.abs(fx.outline.width - ow) <= 1.5, `${name}: outline ${JSON.stringify(fx.outline)}`);
+    else assert.equal(fx.outline, null, `${name}: no outline`);
+    if (sh || ow) {
+      // The color of the letters themselves, not a mix with the outline.
+      assert.ok(Math.hypot(...fx.text.map((v, k) => v - o.text[k])) < 30, `${name}: letter color ${fx.text}`);
+      if (ow) assert.ok(Math.hypot(...fx.outline.color.map((v, k) => v - o.outline.color[k])) < 40, `${name}: outline color ${fx.outline.color}`);
+      // Removed with the letters: nothing of the letters, the outline or the shadow is left.
+      inpaint.eraseText(img, rects, { grow: 14, extra: fx.area });
+      let left = 0;
+      for (let k = 0; k < img.width * img.height; k++) if (Math.hypot(img.data[k * 4] - bg[0], img.data[k * 4 + 1] - bg[1], img.data[k * 4 + 2] - bg[2]) > 30) left++;
+      assert.ok(left < 20, `${name}: ${left} pixels of the text or its effects left`);
+    }
+  }
+  // Busy background (noise like a photo): nothing is claimed.
+  const busy = effectSample({ bg: [128, 128, 128], text: [255, 255, 255], outline: { width: 3, color: [0, 0, 0] }, noise: 160 });
+  const fx = effects.detectEffects(busy.img, busy.rects);
+  assert.equal(fx.shadow, null); assert.equal(fx.outline, null);
+});
+
+test('Text effects: reading pictures per color separate the letters from their outline', () => {
+  const { img } = effectSample({ bg: [29, 53, 87], text: [255, 255, 255], outline: { width: 5, color: [0, 0, 0] } });
+  const masks = ocrlayout.colorMasks(img, 20);
+  assert.equal(masks.length, 2, 'one picture per color of the text');
+  const white = masks.find((m) => m.color[0] > 200);
+  // Inside a letter (stem of the first H) black, in the outline and the background white.
+  const at = (x, y) => white.g[y * img.width + x];
+  assert.equal(at(33, 60), 0, 'letter'); assert.equal(at(25, 60), 255, 'outline'); assert.equal(at(10, 10), 255, 'background');
+  // One color only: no pictures (the first reading is as good).
+  assert.equal(ocrlayout.colorMasks(effectSample({ bg: [255, 255, 255], text: [20, 20, 20] }).img, 20).length, 0);
+});
+
+test('Text effects: new text gets the shadow and the outline as shapes below one real text', async () => {
+  const d = await PDFDocument.create(); d.registerFontkit(fontkit);
+  const font = await d.embedFont(fs.readFileSync('assets/fonts/Roboto/Roboto-Bold.ttf'), { subset: true });
+  const page = d.addPage([400, 200]);
+  const o = { size: 40, color: [1, 1, 1], lineHeight: 48, shadow: { dx: 2, dy: -2, color: [0.2, 0.2, 0.2] }, outline: { width: 1.5, color: [0, 0, 0] } };
+  ops.drawTextBlock(page, font, 'Sale', [20, 100, 380, 160], o);
+  // Drawn: first the shadow (filled and stroked: the letters with their outline), then the outline, then the text.
+  const names = page.contentStream.operators.map((x) => x.name);
+  assert.ok(names.indexOf('B') >= 0 && names.indexOf('S') > names.indexOf('B') && names.indexOf('Tj') > names.indexOf('S'), `order ${names.filter((n) => ['B', 'S', 'Tj', 'f'].includes(n)).join(' ')}`);
+  // The box of the text includes the outline and the shadow.
+  const plainBox = ops.textBlockBox(font, 'Sale', [20, 100, 380, 160], { ...o, shadow: null, outline: null });
+  const box = ops.textBlockBox(font, 'Sale', [20, 100, 380, 160], o);
+  assert.ok(box[0] <= plainBox[0] - 1.5 && box[1] <= plainBox[1] - 3.5 && box[2] >= plainBox[2] + 3.5, 'box with the effects');
+  // The outlines of the letters are known for an embedded font, not for a standard font.
+  assert.ok(ops.glyphPath(font, [['Sale', 0, 0]], 40).length > 20);
+  assert.equal(ops.glyphPath(await d.embedFont(StandardFonts.Helvetica), [['Sale', 0, 0]], 40), null);
+  const bytes = await d.save();
+  const pdf = await getDocument({ data: bytes, useSystemFonts: false }).promise;
+  const p = await pdf.getPage(1);
+  // Search and copy find the text once.
+  const tc = await p.getTextContent();
+  assert.equal(tc.items.map((i) => i.str).join('').trim(), 'Sale');
+});
+
+test('AI package: every file of the download comes from a fixed version of its source, with size and checksum', () => {
+  const { FILES, TOTAL } = aiFiles;
+  assert.equal(TOTAL, FILES.reduce((t, f) => t + f.size, 0));
+  assert.ok(Math.abs(TOTAL / 1e6 - 55.9) < 0.05, `size shown in Preferences: ${TOTAL}`);
+  const ort = JSON.parse(fs.readFileSync('package.json', 'utf8')).devDependencies['onnxruntime-web'];
+  for (const f of FILES) {
+    assert.match(f.sha256, /^[0-9a-f]{64}$/, f.to); assert.ok(f.size > 0, f.to);
+    // A revision (40 hex digits) or an exact version, never a branch name such as "main".
+    assert.ok(/\/resolve\/[0-9a-f]{40}\//.test(f.url) || /\/PaddleOCR\/[0-9a-f]{40}\//.test(f.url) || f.url.includes(`/onnxruntime-web@${ort}/`), `fixed source: ${f.url}`);
+    if (f.npm) assert.ok(f.url.endsWith(f.npm.replace('onnxruntime-web/', '')), `${f.to}: the same file as in node_modules`);
+  }
+  assert.deepEqual([...new Set(FILES.map((f) => f.to))].length, FILES.length, 'no file twice');
+  // Where the developer's copy (npm run ai:fetch) is there, its files are exactly these.
+  if (fs.existsSync('ai-models')) for (const f of FILES) {
+    const buf = fs.readFileSync(path.join('ai-models', f.to));
+    assert.equal(crypto.createHash('sha256').update(buf).digest('hex'), f.sha256, f.to);
+  }
+});
+
+test('AI package: line boxes from the detection map, letters from the recognition, word boxes fitted to the ink', () => {
+  // Detection map of 64 x 32 (picture 128 x 64): two lines, the second weak (mean 0.5, left out).
+  const w = 64; const h = 32; const prob = new Float32Array(w * h);
+  for (let y = 8; y < 12; y++) for (let x = 4; x < 40; x++) prob[y * w + x] = 0.9;
+  for (let y = 20; y < 24; y++) for (let x = 4; x < 30; x++) prob[y * w + x] = 0.5;
+  const boxes = aitext.detBoxes(prob, w, h, 0.5, 0.5, 128, 64);
+  assert.equal(boxes.length, 1, 'only the line read with confidence');
+  const [x0, y0, x1, y1] = boxes[0].box;
+  // The core (x 4..40, y 8..12 in the map, twice that in the picture) grown by 1.5 x area / perimeter (2.7 map pixels).
+  assert.ok(Math.abs(x0 - 2.6) < 0.2 && Math.abs(y0 - 10.6) < 0.2 && Math.abs(x1 - 85.4) < 0.2 && Math.abs(y1 - 29.4) < 0.2, `box ${boxes[0].box}`);
+  // Input of the detection: sides multiples of 32, at most 960 on the long side.
+  const big = { data: new Uint8ClampedArray(2000 * 500 * 4).fill(255), width: 2000, height: 500 };
+  const di = aitext.detInput(big);
+  assert.deepEqual([di.w, di.h, di.data.length], [960, 256, 3 * 960 * 256]);
+  // Character list from inference.yml: blank first, space last, quoted entries unquoted.
+  const chars = aitext.charList("PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - '0'\n  - a\n  - b\n  - ''''\n  - ä\nOther: 1\n");
+  assert.deepEqual(chars, ['', '0', 'a', 'b', "'", 'ä', ' ']);
+  // Recognition output, 10 steps: "ab ä" with repeats and blanks; each letter with its place along the line.
+  const C = chars.length; const seq = [2, 2, 0, 3, 0, 6, 6, 5, 0, 0];
+  const scores = new Float32Array(10 * C);
+  seq.forEach((c, t) => { scores[t * C + c] = 0.9; });
+  const line = aitext.ctcDecode(scores, 10, C, chars);
+  assert.equal(line.text, 'ab ä');
+  assert.ok(Math.abs(line.conf - 0.9) < 1e-6);
+  assert.deepEqual(line.chars.map((c) => [c.ch, c.at0, c.at1]), [['a', 0, 0.2], ['b', 0.3, 0.4], [' ', 0.5, 0.7], ['ä', 0.7, 0.8]]);
+  const words = aitext.lineWords(line, [100, 10, 200, 30]);
+  assert.deepEqual(words.map((x) => x.text), ['ab', 'ä']);
+  assert.deepEqual([Math.round(words[0].bbox.x0), Math.round(words[0].bbox.x1), Math.round(words[1].bbox.x0)], [100, 150, 165]);
+  // Word boxes fitted to the ink: two words of ink (columns 10-29 and 40-59, rows 5-14), a line of the row above (row 1)
+  // left out, rough boxes that overlap the next word.
+  const G = { g: new Uint8Array(80 * 20).fill(255), width: 80, height: 20 };
+  for (let y = 5; y < 15; y++) for (const [a, b] of [[10, 30], [40, 60]]) for (let x = a; x < b; x++) G.g[y * 80 + x] = 0;
+  for (let x = 0; x < 80; x++) G.g[80 + x] = 0;
+  const ws = [
+    { text: 'ab', bbox: { x0: 8, y0: 0, x1: 44, y1: 18 }, symbols: [{ bbox: { x0: 12, x1: 18 } }, { bbox: { x0: 20, x1: 28 } }] },
+    { text: 'cd', bbox: { x0: 26, y0: 0, x1: 62, y1: 18 }, symbols: [{ bbox: { x0: 42, x1: 48 } }, { bbox: { x0: 50, x1: 58 } }] },
+  ];
+  ocrlayout.fitWordsToInk(G, ws);
+  assert.deepEqual(ws.map((x) => [x.bbox.x0, x.bbox.x1, x.bbox.y0, x.bbox.y1]), [[10, 30, 5, 15], [40, 60, 5, 15]]);
+});
+
+test('Phone photos of a sheet: real proportions, offered only for a sheet on a table, light evened out keeping colors', () => {
+  // A sheet 300 x 200 seen by a camera (focal length 900 pixels, photo 1000 x 800): tilted 25 degrees, turned 8.
+  const rad = Math.PI / 180; const f = 900; const Wp = 1000; const Hp = 800;
+  const cam = (pitch, yaw) => [[-150, -100], [150, -100], [150, 100], [-150, 100]].map(([x, y]) => {
+    let Y = y * Math.cos(pitch * rad); let Z = y * Math.sin(pitch * rad); let X = x;
+    [X, Z] = [X * Math.cos(yaw * rad) + Z * Math.sin(yaw * rad), -X * Math.sin(yaw * rad) + Z * Math.cos(yaw * rad)];
+    return [Wp / 2 + (f * X) / (600 - Z), Hp / 2 + (f * Y) / (600 - Z)];
+  });
+  const q = cam(25, 8);
+  const sides = Math.hypot(q[2][0] - q[3][0], q[2][1] - q[3][1]) / Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+  assert.ok(Math.abs(sides - 1.5) > 0.05, `the side lengths alone are off: ${sides.toFixed(3)}`);
+  assert.ok(Math.abs(scanfix.rectAspect(q, Wp, Hp) - 1.5) < 0.01, `real proportions: ${scanfix.rectAspect(q, Wp, Hp)}`);
+  // Without perspective (a parallelogram): its own proportions.
+  assert.ok(Math.abs(scanfix.rectAspect([[100, 100], [400, 120], [390, 320], [90, 300]], Wp, Hp) - 1.5) < 0.03);
+  // The note: for a turned sheet with the table around it, not for a picture that is the sheet itself.
+  const make = (w, h, paint) => { const d = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = paint(x, y); const i = (y * w + x) * 4; d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255; } return { width: w, height: h, data: d }; };
+  const inv = scanfix.homography([[90, 60], [330, 80], [345, 250], [70, 235]], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+  const onTable = make(400, 300, (x, y) => { const [u, v] = scanfix.applyH(inv, [x, y]); return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? [245, 243, 238] : [110, 85, 60]; });
+  assert.ok(scanfix.photoSheet(onTable), 'a sheet on a table is offered for straightening');
+  const scan = make(400, 300, (x, y) => (y % 40 < 6 && x > 30 && x < 370 ? [30, 30, 30] : [250, 250, 250]));
+  assert.equal(scanfix.photoSheet(scan), null, 'a scan that fills the picture is not');
+  // Light falls off to the right (to 70 %); a dark blue band of the design across the middle stays dark and blue.
+  const lit = (x) => 1 - 0.3 * (x / 299);
+  const sheet = make(300, 200, (x, y) => { const base = y >= 90 && y < 110 ? [30, 60, 140] : [240, 236, 228]; return base.map((v) => v * lit(x)); });
+  assert.equal(scanfix.evenLight(sheet), true);
+  const at = (x, y) => [...sheet.data.slice((y * 300 + x) * 4, (y * 300 + x) * 4 + 3)];
+  assert.ok(Math.abs(at(10, 30)[0] - at(290, 30)[0]) < 12, `paper as bright on the right as on the left: ${at(10, 30)} / ${at(290, 30)}`);
+  const band = at(290, 100);
+  assert.ok(band[2] < 190 && band[2] > band[0] * 2.5, `the band stays dark blue: ${band}`);
+  // A dark poster is left as it is.
+  const poster = make(300, 200, (x) => [40, 30, 80].map((v) => v * lit(x)));
+  assert.equal(scanfix.evenLight(poster), false);
+});
 test('Enhance scanned pages: the scan image is cleaned in place, recognized text and other pages stay', async () => {
   const d = await PDFDocument.create();
   const ctx = d.context;
@@ -1975,6 +2327,110 @@ test('Accessibility: recognized text of a scan is tagged, page marks stay artifa
   for (const it of tc.items) { if (it.type === 'beginMarkedContentProps' && it.id) inMc++; else if (it.type === 'endMarkedContent') inMc = Math.max(0, inMc - 1); else if (it.str && inMc) tagged.push(it.str); }
   assert.ok(tagged.join(' ').includes('Scanned'), `recognized text inside a tag: ${tagged}`);
   assert.ok(!tagged.join(' ').includes('Header mark'), 'the header stays an artifact');
+});
+test('Recognized paragraphs keep italic and the three best fonts, and whether one fits exactly', async () => {
+  const d = await PDFDocument.create(); d.registerFontkit(fontkit);
+  const b0 = await (d.addPage([595, 842]), d.save());
+  const words = [{ text: 'Herbstmarkt', x: 60, y: 700, width: 90, height: 20, line: 0, par: 0 }, { text: 'Lindenhof', x: 60, y: 600, width: 90, height: 20, line: 1, par: 1 }];
+  const fonts = [{ family: 'Century Gothic', bold: true, italic: false }, { family: 'Futura', bold: false, italic: true }, { family: 'Avenir Next', bold: true, italic: true }];
+  const pars = [{ font: 'Century Gothic', bold: true, italic: true, tz: 100, fonts }, { font: 'Poppins', bold: false, italic: false, tz: 100, fonts: [{ family: 'Poppins', bold: false, italic: false }], approx: true }];
+  const b = await ops.addInvisibleText(b0, [{ page: 0, words, pars }], readFont);
+  const r = content.interpret((await PDFDocument.load(b)).getPage(0));
+  const marks = [...new Set(r.items.filter((x) => x.kind === 'text').map((x) => x.mark))];
+  assert.deepEqual(r.ocr.get(marks[0]), { font: 'Century Gothic', bold: true, italic: true, tz: 100, fonts, approx: false });
+  assert.equal(r.ocr.get(marks[1]).approx, true, 'no installed font fit exactly');
+});
+test('Fonts that come with DocPilot: in the catalog after the installed ones, with their license', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bundled-'));
+  const { families } = await new fonts.FontCatalog(path.join(dir, 'cache.json')).load();
+  const bundled = families.filter((f) => f.bundled).map((f) => f.name);
+  for (const n of ['Montserrat SemiBold', 'Poppins Medium', 'Playfair Display', 'Bebas Neue', 'Merriweather', 'Dancing Script', 'Oswald', 'Raleway Light', 'Nunito', 'Open Sans SemiBold']) assert.ok(bundled.includes(n), `${n}: ${bundled.join(', ')}`);
+  // Merriweather comes as its 24 pt optical size; it is offered under its own name with all four faces.
+  const mw = families.find((f) => f.name === 'Merriweather');
+  assert.ok(mw && mw.faces.every((x) => x !== null), 'Merriweather regular, bold, italic, bold italic');
+  for (const fam of fs.readdirSync(path.join('assets', 'fonts'))) assert.match(fs.readFileSync(path.join('assets', 'fonts', fam, 'OFL.txt'), 'utf8'), /SIL OPEN FONT LICENSE Version 1\.1/, fam);
+  assert.match(fs.readFileSync('THIRD_PARTY_NOTICES.md', 'utf8'), /## Fonts[\s\S]*\| Merriweather \|[\s\S]*SIL OPEN FONT LICENSE Version 1\.1/);
+});
+test('Font fingerprints: letter widths, side bearings, heights and slant from the font tables', async () => {
+  const file = path.join('node_modules', 'pdfjs-dist', 'standard_fonts', 'LiberationSans-Regular.ttf');
+  const sh = await fontshape.readShape(file, 0);
+  const f = fontkit.openSync(file);
+  const at = (ch) => fontshape.CHARSET.indexOf(ch);
+  for (const ch of 'aHmi0ü') {
+    const g = f.glyphForCodePoint(ch.codePointAt(0));
+    assert.equal(sh.widths[at(ch)], Math.round((g.advanceWidth / f.unitsPerEm) * 1000), `width of ${ch}`);
+    assert.ok(Math.abs(sh.lsbs[at(ch)] - Math.round((g.bbox.minX / f.unitsPerEm) * 1000)) <= 1, `side bearing of ${ch}: ${sh.lsbs[at(ch)]}`);
+  }
+  assert.equal(sh.widths[at('€')] > 0, true);
+  assert.ok(sh.xh > 500 && sh.xh < 560 && sh.cap > 650 && sh.cap < 740, `x-height ${sh.xh}, capitals ${sh.cap}`);
+  assert.equal(sh.italicAngle, 0); assert.equal(sh.weight, 400); assert.equal(sh.script, false);
+  const it = await fontshape.readShape(file.replace('Regular', 'Italic'), 0);
+  assert.ok(it.italicAngle < -5, `italic angle ${it.italicAngle}`);
+  const bd = await fontshape.readShape(file.replace('Regular', 'Bold'), 0);
+  assert.equal(bd.weight, 700);
+});
+test('TIFF: several pages written and read again; uncompressed, PackBits, LZW, palette, black and white', async () => {
+  // Written by DocPilot (RGB, Deflate) and read again: same pixels, pages and resolution.
+  const page = (w, h, f) => { const rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = (y * w + x) * 4; const [r, g, b] = f(x, y); rgba[k] = r; rgba[k + 1] = g; rgba[k + 2] = b; rgba[k + 3] = 255; } return rgba; };
+  const p1 = { width: 37, height: 21, dpi: 300, rgba: page(37, 21, (x, y) => [x * 6, y * 12, (x + y) % 256]) };
+  const p2 = { width: 8, height: 5, dpi: 72, rgba: page(8, 5, () => [10, 200, 30]) };
+  const file = await tiff.encodeTiff([p1, p2]);
+  assert.ok(tiff.isTiff(file));
+  const back = await tiff.decodeTiff(file);
+  assert.equal(back.length, 2);
+  assert.deepEqual([back[0].width, back[0].height, back[0].dpi, back[1].width, back[1].dpi], [37, 21, 300, 8, 72]);
+  assert.deepEqual(Array.from(back[0].rgba), Array.from(p1.rgba));
+  assert.deepEqual(Array.from(back[1].rgba.subarray(0, 4)), [10, 200, 30, 255]);
+
+  // Hand-made files as other programs write them (little and big endian).
+  const make = (le, entries, data) => {
+    const n = entries.length; const ifdAt = 8; const dataAt = ifdAt + 2 + n * 12 + 4 + 64;
+    const buf = new Uint8Array(dataAt + data.length + 2048); const v = new DataView(buf.buffer);
+    buf.set(le ? [0x49, 0x49, 42, 0] : [0x4d, 0x4d, 0, 42]); v.setUint32(4, ifdAt, le); v.setUint16(ifdAt, n, le);
+    let extraAt = dataAt + data.length + 16;
+    entries.forEach(([tag, type, values], i) => {
+      const e = ifdAt + 2 + i * 12; const arr = [].concat(values);
+      v.setUint16(e, tag, le); v.setUint16(e + 2, type, le); v.setUint32(e + 4, arr.length, le);
+      const size = type === 3 ? 2 : 4;
+      if (arr.length * size <= 4) arr.forEach((x, k) => (type === 3 ? v.setUint16(e + 8 + k * 2, x, le) : v.setUint32(e + 8, x, le)));
+      else { v.setUint32(e + 8, extraAt, le); arr.forEach((x, k) => (type === 3 ? v.setUint16(extraAt + k * 2, x, le) : v.setUint32(extraAt + k * 4, x, le))); extraAt += arr.length * size + 2; }
+    });
+    buf.set(data, dataAt);
+    return { buf: buf.slice(0, extraAt + 8), dataAt };
+  };
+  const gray = Uint8Array.from({ length: 100 }, (_, k) => (k * 7) % 256);
+  const tags = (comp, dataLen, dataAt, extra = []) => [[256, 3, 10], [257, 3, 10], [258, 3, 8], [259, 3, comp], [262, 3, 1], [273, 4, dataAt], [277, 3, 1], [278, 3, 10], [279, 4, dataLen], ...extra];
+  const build = (le, comp, data, extra) => { const first = make(le, tags(comp, data.length, 0, extra), data); return make(le, tags(comp, data.length, first.dataAt, extra), data).buf; };
+  const grayOf = async (b) => { const [pg] = await tiff.decodeTiff(b); return Array.from({ length: 100 }, (_, k) => pg.rgba[k * 4]); };
+  assert.deepEqual(await grayOf(build(true, 1, gray)), Array.from(gray), 'uncompressed, little endian');
+  assert.deepEqual(await grayOf(build(false, 1, gray)), Array.from(gray), 'uncompressed, big endian');
+  // PackBits: literal run of 100 bytes in two pieces, and a repeated byte.
+  const pb = Uint8Array.from([49, ...gray.subarray(0, 50), 49, ...gray.subarray(50)]);
+  assert.deepEqual(await grayOf(build(true, 32773, pb)), Array.from(gray), 'PackBits');
+  const rep = Uint8Array.from([-99 & 255, 77]);
+  assert.deepEqual(await grayOf(build(true, 32773, rep)), Array(100).fill(77), 'PackBits run');
+  // LZW: clear code, every byte as a 9-bit code, end code.
+  const codes = [256, ...gray, 257]; const lz = new Uint8Array(Math.ceil((codes.length * 9) / 8)); let bit = 0;
+  for (const c of codes) for (let i = 8; i >= 0; i--, bit++) if ((c >> i) & 1) lz[bit >> 3] |= 0x80 >> (bit & 7);
+  assert.deepEqual(await grayOf(build(true, 5, lz)), Array.from(gray), 'LZW');
+  // Deflate with the horizontal predictor.
+  const diff = Uint8Array.from(gray, (v, k) => (k % 10 ? (v - gray[k - 1]) & 255 : v));
+  assert.deepEqual(await grayOf(build(true, 8, zlib.deflateSync(diff), [[317, 3, 2]])), Array.from(gray), 'Deflate with predictor');
+  // Black and white with one bit per pixel (white is zero).
+  const bw = Uint8Array.from([0b10101010, 0b10000000, ...Array(18).fill(0)]);
+  const bwFile = (() => { const t = [[256, 3, 10], [257, 3, 10], [258, 3, 1], [259, 3, 1], [262, 3, 0], [273, 4, 0], [277, 3, 1], [278, 3, 10], [279, 4, 20]]; const f1 = make(true, t, bw); t[5] = [273, 4, f1.dataAt]; return make(true, t, bw).buf; })();
+  const [bwPage] = await tiff.decodeTiff(bwFile);
+  assert.deepEqual(Array.from({ length: 10 }, (_, x) => bwPage.rgba[x * 4]), [0, 255, 0, 255, 0, 255, 0, 255, 0, 255], 'first row: black, white, ... (white is zero)');
+  assert.equal(bwPage.rgba[10 * 4 * 1], 255, 'second row starts white');
+  // Palette.
+  const pal = Uint8Array.from({ length: 100 }, (_, k) => k % 2);
+  const cmap = [...Array(256)].map((_, k) => (k === 1 ? 65535 : 0)).concat(Array(256).fill(0), [...Array(256)].map((_, k) => (k === 0 ? 65535 : 0)));
+  const palFile = (() => { const t = [[256, 3, 10], [257, 3, 10], [258, 3, 8], [259, 3, 1], [262, 3, 3], [273, 4, 0], [277, 3, 1], [278, 3, 10], [279, 4, 100], [320, 3, cmap]]; const f1 = make(true, t, pal); t[5] = [273, 4, f1.dataAt]; return make(true, t, pal).buf; })();
+  const [palPage] = await tiff.decodeTiff(palFile);
+  assert.deepEqual(Array.from(palPage.rgba.subarray(0, 8)), [0, 0, 255, 255, 255, 0, 0, 255], 'palette: blue, red');
+  // JPEG and fax pages need the app: skipped here without an error.
+  const jp = build(true, 7, Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]));
+  assert.deepEqual(await tiff.decodeTiff(jp), []);
 });
 let failed = 0;
 // DP_CORE_ONLY: a regular expression for the names of the tests to run (all when empty).

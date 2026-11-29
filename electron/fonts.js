@@ -11,23 +11,31 @@ const zlib = require('zlib');
 
 const WIN = process.env.WINDIR || 'C:\\Windows';
 const LOCAL = process.env.LOCALAPPDATA || '';
+/**
+ * Free fonts that come with DocPilot (SIL Open Font License, see THIRD_PARTY_NOTICES.md), one folder per family with
+ * its license: next to the app's resources once installed (outside the app archive), in assets/fonts while developing.
+ * They come after the installed fonts: a font the user installed is used first.
+ */
+// (The core tests bundle this file as an ES module, without __dirname: there the working folder is the project.)
+const HERE = typeof __dirname === 'string' ? __dirname : path.join(process.cwd(), 'electron');
+const BUNDLED = [process.resourcesPath && path.join(process.resourcesPath, 'fonts'), path.join(HERE, '..', 'assets', 'fonts')].find((d) => d && fs.existsSync(d));
 // On a Mac, the font folders from electron/mac.js apply.
-const FONT_DIRS = process.platform === 'darwin' ? require('./mac').FONT_DIRS : [
+const FONT_DIRS = [...(process.platform === 'darwin' ? require('./mac').FONT_DIRS : [
   { dir: path.join(WIN, 'Fonts'), deep: false, cloud: false },
   LOCAL && { dir: path.join(LOCAL, 'Microsoft', 'Windows', 'Fonts'), deep: false, cloud: false },
   LOCAL && { dir: path.join(LOCAL, 'Microsoft', 'FontCache', '4', 'CloudFonts'), deep: true, cloud: true },
-].filter(Boolean);
+]), BUNDLED && { dir: BUNDLED, deep: true, cloud: false, bundled: true }].filter(Boolean);
 const EXT = /\.(ttf|otf|ttc)$/i;
 const CACHE_VERSION = 2;
 
-async function listFiles({ dir, deep, cloud }) {
+async function listFiles({ dir, deep, cloud, bundled }) {
   const out = [];
   let entries;
   try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of entries) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) { if (deep) out.push(...await listFiles({ dir: p, deep: false, cloud })); }
-    else if (EXT.test(e.name)) out.push({ file: p, cloud });
+    if (e.isDirectory()) { if (deep) out.push(...await listFiles({ dir: p, deep: false, cloud, bundled })); }
+    else if (EXT.test(e.name)) out.push({ file: p, cloud, bundled: !!bundled });
   }
   return out;
 }
@@ -129,14 +137,15 @@ class FontCatalog {
     const next = {};
     const faces = [];
     for (const d of FONT_DIRS) {
-      for (const { file, cloud } of await listFiles(d)) {
+      for (const { file, cloud, bundled } of await listFiles(d)) {
         let st;
         try { st = await fs.promises.stat(file); } catch { continue; }
         const stamp = `${st.size}:${Math.round(st.mtimeMs)}`;
         let list = cache[file]?.stamp === stamp ? cache[file].faces : null;
         if (!list) { try { list = await readFile(file); } catch { list = []; } }
         next[file] = { stamp, faces: list };
-        for (const f of list) faces.push({ ...f, file, cloud, size: st.size });
+        // Merriweather comes as its 24 pt optical size ("Merriweather 24pt"): offered under the family's own name.
+        for (const f of list) faces.push({ ...f, family: bundled ? f.family.replace(/ \d+pt$/, '') : f.family, file, cloud, bundled, size: st.size });
       }
     }
     try {
@@ -150,9 +159,9 @@ class FontCatalog {
       if (f.family.startsWith('@') || f.family.startsWith('.')) continue;
       const key = f.family.toLowerCase();
       let fam = byName.get(key);
-      if (!fam) { fam = { name: f.family, faces: [null, null, null, null], embeddable: false, symbol: f.symbol, cloud: f.cloud, size: 0 }; byName.set(key, fam); }
+      if (!fam) { fam = { name: f.family, faces: [null, null, null, null], embeddable: false, symbol: f.symbol, cloud: f.cloud, bundled: f.bundled, size: 0 }; byName.set(key, fam); }
       const k = (f.bold ? 1 : 0) + (f.italic ? 2 : 0);
-      // First match wins: Windows fonts before user fonts before cloud fonts.
+      // First match wins: Windows fonts before user fonts before cloud fonts before the fonts that come with DocPilot.
       if (fam.faces[k] !== null) continue;
       const id = this.faces.length;
       this.faces.push({ file: f.file, offset: f.offset, ttc: /\.ttc$/i.test(f.file) });
@@ -165,7 +174,7 @@ class FontCatalog {
       if (!fam.faces[0]) fam.faces[0] = fam.faces.find(Boolean);
       fam.embeddable = fam.faces.some((x) => x && x.embeddable);
       families.push({
-        name: fam.name, symbol: fam.symbol, cloud: fam.cloud, embeddable: fam.embeddable, size: fam.size,
+        name: fam.name, symbol: fam.symbol, cloud: fam.cloud, bundled: !!fam.bundled, embeddable: fam.embeddable, size: fam.size,
         faces: fam.faces.map((x) => (x && x.embeddable ? x.id : null)),
         preview: fam.faces[0] ? fam.faces[0].id : null,
       });
@@ -271,4 +280,4 @@ function parseNormal(buf) {
   return out;
 }
 
-module.exports = { FontCatalog, wordDefaults, parseNormal, extractFace, unzipEntry };
+module.exports = { FontCatalog, wordDefaults, parseNormal, extractFace, unzipEntry, BUNDLED };

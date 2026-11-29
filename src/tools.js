@@ -1009,7 +1009,7 @@ export class Tools {
 
   /** Recognize text in several files: each file (PDF or image) is read and saved as a searchable PDF in a folder. */
   async ocrFiles() {
-    const paths = await window.dp.openDialog({ title: 'Recognize text in several files', multi: true, filters: [{ name: 'PDF and images', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'] }] });
+    const paths = await window.dp.openDialog({ title: 'Recognize text in several files', multi: true, filters: [{ name: 'PDF and images', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp', 'heic', 'heif'] }] });
     if (!paths.length) return;
     const r = await formDialog('Recognize text in several files', [{ type: 'info', label: `${paths.length} file${paths.length === 1 ? '' : 's'}. Each one is saved as a searchable PDF ("_OCR") in the folder you choose next.` }, { k: 'lang', label: 'Language', type: 'select', options: scan.OCR_LANGS, value: this.app.settings.ocrLang || 'deu+eng' }], { ok: 'Next' });
     if (!r) return;
@@ -1096,16 +1096,30 @@ export class Tools {
    * Straighten a photographed page (perspective): the sheet's corners are found (or placed by hand on the preview)
    * and the area inside them becomes the page, upright and rectangular.
    */
-  async perspectiveDialog(preset) {
-    const doc = this.doc; const i = this.viewer.current;
-    const v = doc.pages[i].view;
-    const dpi = Math.max(72, Math.min(200, (2000 * 72) / Math.max(v[2] - v[0], v[3] - v[1])));
+  /**
+   * Picture of page i for straightening: rendered at the resolution of its photo (enlarging would only make the letters
+   * softer, and every softening costs the font recognition), at most 4000 pixels on the longer side. { img (RGBA), dpi }.
+   */
+  async photoOf(i) {
+    const v = this.doc.pages[i].view;
+    const longest = Math.max(v[2] - v[0], v[3] - v[1]);
+    let own = null;
+    try { own = (await scan.pageInfo(this.doc, i, await loadForEdit(this.doc.bytes))).dpi; } catch { /* a drawn page */ }
+    const dpi = Math.max(72, Math.min(own || 200, (4000 * 72) / longest));
     const { canvas } = await this.viewer.renderToCanvas(i, dpi);
-    const ctx2 = canvas.getContext('2d', { willReadFrequently: true });
-    const img = { width: canvas.width, height: canvas.height, data: ctx2.getImageData(0, 0, canvas.width, canvas.height).data };
+    const img = { width: canvas.width, height: canvas.height, data: canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height).data };
+    canvas.width = 0;
+    return { img, dpi };
+  }
+  /** preset: corners from 0 to 1 of the page (e.g. found when the photo was opened). */
+  async perspectiveDialog(preset) {
+    const i = this.viewer.current;
+    const { img, dpi } = await this.photoOf(i);
     const found = scanfix.detectDocument(img);
-    const W = canvas.width; const H = canvas.height;
-    let q = preset || found || [[W * 0.05, H * 0.05], [W * 0.95, H * 0.05], [W * 0.95, H * 0.95], [W * 0.05, H * 0.95]];
+    const W = img.width; const H = img.height;
+    const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+    canvas.getContext('2d').putImageData(new ImageData(img.data, W, H), 0, 0);
+    let q = (preset && preset.map(([x, y]) => [x * W, y * H])) || found || [[W * 0.05, H * 0.05], [W * 0.95, H * 0.05], [W * 0.95, H * 0.95], [W * 0.05, H * 0.95]];
     const k = Math.min(1, 560 / W, 440 / H);
     const view = h('canvas', { width: Math.round(W * k), height: Math.round(H * k) });
     view.getContext('2d').drawImage(canvas, 0, 0, view.width, view.height);
@@ -1127,18 +1141,39 @@ export class Tools {
     }));
     const stage = h('div', { class: 'pq-stage', style: { width: `${view.width}px`, height: `${view.height}px` } }, view, svg, handles);
     draw();
-    const msg = found ? 'The corners of the sheet were found. Drag a corner to correct it.' : 'The sheet could not be found automatically. Drag the four corners onto the corners of the sheet.';
-    if (await messageBox('Straighten photo (perspective)', h('div', {}, h('p', {}, msg), stage), ['Straighten', 'Cancel'], { primary: 0, wide: true, cancel: 1 }) !== 0) { canvas.width = 0; return false; }
-    let out;
-    try { out = scanfix.warp(img, q); } catch (e) { canvas.width = 0; throw e; }
+    const msg = (preset || found) ? 'The corners of the sheet were found. Drag a corner to correct it.' : 'The sheet could not be found automatically. Drag the four corners onto the corners of the sheet.';
+    const light = h('input', { type: 'checkbox', checked: true, 'data-even-light': '' });
+    const opt = h('label', { class: 'pq-opt', title: 'Brightens the parts of the sheet that got less light (shadows, light falling off to a corner); the colors of the sheet stay.' }, light, 'Even out light and shadows');
+    const choice = await messageBox('Straighten photo (perspective)', h('div', {}, h('p', {}, msg), stage, opt), ['Straighten', 'Cancel'], { primary: 0, wide: true, cancel: 1 });
     canvas.width = 0;
+    if (choice !== 0) return false;
+    return this.straightenPhoto(i, img, q, dpi, { light: light.checked });
+  }
+  /** Straightens the sheet in a photo without asking (from the note after opening a photo; measurements). */
+  async straightenDetected(i = this.viewer.current, o = {}) {
+    const { img, dpi } = await this.photoOf(i);
+    const q = scanfix.photoSheet(img);
+    return q ? this.straightenPhoto(i, img, q, dpi, { light: o.light !== false }) : false;
+  }
+  /**
+   * The quadrilateral q (pixels of img, page i rendered at dpi) becomes the page, upright and rectangular; o.light also
+   * evens out light and shadows. An opened photo is then saved under a new name, so the photo itself stays as it was.
+   */
+  async straightenPhoto(i, img, q, dpi, o = {}) {
+    const doc = this.doc;
+    // With the sheet's real proportions (a camera shortens the far side), sharp (bicubic).
+    const out = scanfix.warp(img, q, undefined, { camera: true, cubic: true });
+    if (o.light) scanfix.evenLight(out);
     const c = document.createElement('canvas'); c.width = out.width; c.height = out.height;
     c.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
-    const jpeg = await canvasBytes(c, 'image/jpeg', 0.9);
+    const jpeg = await canvasBytes(c, 'image/jpeg', 0.95);
     c.width = 0;
     const hadText = (await doc.pageText(i)).items.some((x) => x.str?.trim());
     await this.mutate((b) => ops.setPagePicture(b, i, jpeg, (out.width / dpi) * 72, (out.height / dpi) * 72), { pages: [i] });
     this.app.editor.invalidate();
+    doc.sheet = null; doc.straightened = true;
+    if (doc.image) doc.image = { ...doc.image, keepOriginal: true };
+    this.app.renderBanner();
     // The recognized text went with the old picture: read the straightened page again.
     if (hadText) await this.recognizeText([i], { quiet: true });
     toast('Page straightened', 'ok');
@@ -1312,7 +1347,7 @@ export class Tools {
     const paths = await window.dp.openDialog({ title: 'Create PDF from file', multi: true, filters: conv.CREATE_FILTERS });
     for (const p of paths) {
       const bytes = await busy('Creating PDF', () => conv.fileToPdf(p));
-      await this.app.openBytes(bytes, `${fileBase(p.split(/[\\/]/).pop())}.pdf`, { unsaved: true, fromImage: /\.(png|jpe?g|gif|bmp|webp|tiff?)$/i.test(p) });
+      await this.app.openBytes(bytes, `${fileBase(p.split(/[\\/]/).pop())}.pdf`, { unsaved: true, fromImage: /\.(png|jpe?g|gif|bmp|webp|tiff?)$/i.test(p), photo: /\.(jpe?g|webp|hei[cf])$/i.test(p) });
     }
   }
   /** Several files (images, Office, text, PDF) become one PDF each, saved in a folder. */

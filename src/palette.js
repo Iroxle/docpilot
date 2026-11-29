@@ -8,7 +8,7 @@ const COMMANDS = [
   ['Document properties', 'properties', null, 'Ctrl+D'], ['Close tab', 'close-tab', null, 'Ctrl+W'], ['Reopen closed tab', 'reopen-closed', null, 'Ctrl+Shift+T'],
   ['Show in Explorer', 'reveal', null, ''], ['Revert (last save)', 'revert', null, ''], ['Find', 'find', null, 'Ctrl+F'], ['Find and replace', 'replace', null, 'Ctrl+Shift+H'],
   ['Advanced search', 'find-advanced', null, 'Ctrl+Shift+F'], ['Undo', 'undo', null, 'Ctrl+Z'], ['Redo', 'redo', null, 'Ctrl+Y'], ['Preferences', 'preferences', null, 'Ctrl+K'],
-  ['Rotate view clockwise', 'view-rotate', 90, ''], ['Go to page', 'goto-page', null, 'Ctrl+Shift+G'], ['Zoom in', 'zoom-in', null, ''], ['Zoom out', 'zoom-out', null, ''],
+  ['Show original', 'show-original', null, 'Ctrl+Shift+O'], ['Rotate view clockwise', 'view-rotate', 90, ''], ['Go to page', 'goto-page', null, 'Ctrl+Shift+G'], ['Zoom in', 'zoom-in', null, ''], ['Zoom out', 'zoom-out', null, ''],
   ['Fit page', 'zoom', 'page', 'Ctrl+0'], ['Actual size', 'zoom', 'actual', 'Ctrl+1'], ['Fit width', 'zoom', 'width', 'Ctrl+2'], ['Single page', 'layout', 'single', ''],
   ['Two pages', 'layout', 'double', ''], ['Rulers', 'toggle-rulers', null, 'Ctrl+R'], ['Grid', 'toggle-grid', null, 'Ctrl+U'], ['Sidebar', 'toggle-right', null, 'F4'],
   ['Page thumbnails', 'panel', 'thumbs', ''], ['Bookmarks', 'panel', 'bookmarks', ''], ['Comment list', 'panel', 'comments', ''], ['Attachments', 'panel', 'attachments', ''],

@@ -4,6 +4,7 @@ import {
   StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix,
   beginText, endText, setFontAndSize, showText, setTextMatrix, setTextRenderingMode, TextRenderingMode,
   PDFBool, PDFNull, setLineWidth, setStrokingColor, setCharacterSqueeze, PDFOperator,
+  setFillingColor, setLineJoin, LineJoinStyle, moveTo, lineTo, appendBezierCurve, closePath, fill, stroke, fillAndStroke,
   PDFTextField, PDFCheckBox, PDFRadioGroup, PDFDropdown, PDFOptionList, PDFButton, PDFSignature,
 } from '@cantoo/pdf-lib';
 import fontkit from '@cantoo/fontkit';
@@ -511,27 +512,86 @@ function addHeaderFooterBates(bytes, o, readFont) {
   });
 }
 
-/** New text block in the PDF content. rect in page coordinates. */
+/**
+ * New text block in the PDF content. rect in page coordinates. With o.shadow { dx, dy, color } and o.outline { width,
+ * color } (page units, colors 0..1, see detectEffects) the text gets a shadow and an outline (only in embedded fonts).
+ */
 export function drawTextBlock(page, font, text, rect, o) {
-  const [x0, y0, x1, y1] = rect;
+  const [x0, , x1, y1] = rect;
   const lh = o.lineHeight || o.size * 1.2;
   // Horizontal scaling (Tz), e.g. so newly set text runs as wide as the font in the scan.
   const hs = o.hscale > 0 && Math.abs(o.hscale - 1) > 0.002 ? o.hscale : 1;
   const lines = wrapText(font, sanitizeFor(font, text), o.size, Math.max(10, x1 - x0) / hs);
-  let y = y1 - o.size;
+  // Each line with its place: [text, x, baseline].
+  const placed = []; let y = y1 - o.size;
+  for (const line of lines) {
+    const w = font.widthOfTextAtSize(line, o.size) * hs;
+    placed.push([line, o.align === 'center' ? (x0 + x1 - w) / 2 : o.align === 'right' ? x1 - w : x0, y]);
+    y -= lh;
+  }
   const color = Array.isArray(o.color) ? rgb(...o.color) : hex(o.color);
+  if (o.shadow || o.outline) drawEffects(page, font, placed.filter((p) => p[0]), o, hs);
   if (hs !== 1) page.pushOperators(pushGraphicsState(), setCharacterSqueeze(Math.round(hs * 1000) / 10));
   // Synthesized bold (outline in text color) and italic (12° slant), the way Word does it.
   if (o.fakeBold) page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.FillAndOutline), setLineWidth(o.size * 0.03), setStrokingColor(color));
-  for (const line of lines) {
-    const w = font.widthOfTextAtSize(line, o.size) * hs;
-    const x = o.align === 'center' ? (x0 + x1 - w) / 2 : o.align === 'right' ? x1 - w : x0;
-    if (line) page.drawText(line, { x, y, size: o.size, font, color, ...(o.fakeItalic ? { ySkew: degrees(12) } : {}) });
-    y -= lh;
-  }
+  for (const [line, x, by] of placed) if (line) page.drawText(line, { x, y: by, size: o.size, font, color, ...(o.fakeItalic ? { ySkew: degrees(12) } : {}) });
   if (o.fakeBold) page.pushOperators(popGraphicsState());
   if (hs !== 1) page.pushOperators(popGraphicsState());
   return y1 - y - lh;
+}
+
+/**
+ * Shadow and outline of placed lines, below the text: drawn as shapes from the outlines of the letters, so that the
+ * text itself stays one real text (search and copy find it once). The shadow is the letters (with their outline)
+ * shifted and filled; the outline a line along the edges of the letters, twice as wide as the band it leaves outside.
+ */
+function drawEffects(page, font, placed, o, hs) {
+  // Synthesized bold makes the letters 1.5 % of the size thicker on each side (see drawTextBlock).
+  const bold = o.fakeBold ? o.size * 0.015 : 0;
+  const band = (o.outline ? o.outline.width : 0) + bold;
+  const paint = (path, color, width, filled) => {
+    if (!path?.length) return;
+    const c = rgb(...color);
+    const line = width > 0 ? [setStrokingColor(c), setLineWidth(width * 2), setLineJoin(LineJoinStyle.Round)] : [];
+    page.pushOperators(pushGraphicsState(), setFillingColor(c), ...line, ...path, filled ? (width > 0 ? fillAndStroke() : fill()) : stroke(), popGraphicsState());
+  };
+  if (o.shadow) paint(glyphPath(font, placed, o.size, hs, o.fakeItalic, o.shadow.dx, o.shadow.dy), o.shadow.color, band, true);
+  if (o.outline) paint(glyphPath(font, placed, o.size, hs, o.fakeItalic, 0, 0), o.outline.color, band, false);
+}
+
+const ITALIC_SLANT = Math.tan((12 * Math.PI) / 180);
+/**
+ * The outlines of the letters of placed lines as path operators in page coordinates, shifted by (dx, dy): the glyphs
+ * of an embedded font placed the way drawText places them (glyph widths without kerning, horizontal scaling,
+ * synthesized italic). Null for a standard font (its outlines are not known here).
+ */
+export function glyphPath(font, placed, size, hs = 1, italic = false, dx = 0, dy = 0) {
+  const fk = font.embedder?.font;
+  if (typeof fk?.layout !== 'function' || !fk.unitsPerEm) return null;
+  const k = size / fk.unitsPerEm; const sk = italic ? ITALIC_SLANT : 0;
+  const r = (v) => Math.round(v * 100) / 100;
+  const ops = [];
+  for (const [line, lx, ly] of placed) {
+    let pen = 0;
+    for (const g of fk.layout(line, font.embedder.fontFeatures).glyphs) {
+      const P = (gx, gy) => [r(lx + dx + (pen + gx * hs + sk * gy) * k), r(ly + dy + gy * k)];
+      let cur = [0, 0]; let start = cur;
+      for (const c of g.path?.commands || []) {
+        const a = c.args;
+        if (c.command === 'moveTo') { ops.push(moveTo(...P(a[0], a[1]))); cur = [a[0], a[1]]; start = cur; }
+        else if (c.command === 'lineTo') { ops.push(lineTo(...P(a[0], a[1]))); cur = [a[0], a[1]]; }
+        else if (c.command === 'quadraticCurveTo') {
+          // As a cubic curve: its control points lie two thirds of the way towards the quadratic one.
+          const c1 = P(cur[0] + ((a[0] - cur[0]) * 2) / 3, cur[1] + ((a[1] - cur[1]) * 2) / 3);
+          const c2 = P(a[2] + ((a[0] - a[2]) * 2) / 3, a[3] + ((a[1] - a[3]) * 2) / 3);
+          ops.push(appendBezierCurve(...c1, ...c2, ...P(a[2], a[3]))); cur = [a[2], a[3]];
+        } else if (c.command === 'bezierCurveTo') { ops.push(appendBezierCurve(...P(a[0], a[1]), ...P(a[2], a[3]), ...P(a[4], a[5]))); cur = [a[4], a[5]]; }
+        else if (c.command === 'closePath') { ops.push(closePath()); cur = start; }
+      }
+      pen += g.advanceWidth * hs;
+    }
+  }
+  return ops;
 }
 
 /** Area that drawTextBlock prints with the same details (with some margin): [x0, y0, x1, y1]. */
@@ -548,9 +608,11 @@ export function textBlockBox(font, text, rect, o) {
     left = Math.min(left, x); right = Math.max(right, x + w);
   }
   if (!Number.isFinite(left)) return null;
-  const pad = o.size * 0.25;
+  // With the effects: the outline around the letters, the shadow to its side.
+  const pad = o.size * 0.25 + (o.outline?.width || 0);
+  const sx = o.shadow?.dx || 0; const sy = o.shadow?.dy || 0;
   const lastBase = y1 - o.size - (lines.length - 1) * lh;
-  return [left - pad, lastBase - o.size * 0.3 - pad, right + pad, y1 + pad];
+  return [left - pad + Math.min(0, sx), lastBase - o.size * 0.3 - pad + Math.min(0, sy), right + pad + Math.max(0, sx), y1 + pad + Math.max(0, sy)];
 }
 
 export function addTextBlock(bytes, pageIdx, rect, text, o, readFont) {
@@ -840,7 +902,7 @@ export function cryptoRandom() {
 /**
  * Invisible text over rasterized or scanned pages. words: [{text,x,y,width,height,line?,par?,angle?}] in
  * page coordinates. Words on the same line get a space up to the next word, so search and
- * copy find the words separately. pars: details per paragraph ({font, bold, tz}); each paragraph is marked as
+ * copy find the words separately. pars: details per paragraph ({font, bold, italic, tz, fonts}); each paragraph is marked as
  * its own block (like editor text), with the font that was recognized in the image.
  */
 export function drawInvisibleWords(page, font, words, pars, ctx) {
@@ -854,6 +916,12 @@ export function drawInvisibleWords(page, font, words, pars, ctx) {
       const dict = { Id: PDFString.of(`ocr${stamp}${Math.random().toString(36).slice(2, 8)}`), Ocr: 1, Tz: Math.round((props.tz || 100) * 10) / 10 };
       if (props.font) dict.Font = PDFString.of(props.font);
       if (props.bold) dict.Bold = 1;
+      if (props.italic) dict.Italic = 1;
+      // The other fonts that fit (best first), for choosing in the editor: "Name|b;Name|i;Name".
+      const alt = (props.fonts || []).filter((f) => /^[ -~]+$/.test(f.family) && !/[|;]/.test(f.family)).map((f) => `${f.family}|${f.bold ? 'b' : ''}${f.italic ? 'i' : ''}`).join(';');
+      if (alt) dict.Alt = PDFString.of(alt);
+      // No installed font fit the letters exactly: the fonts above are only the most similar ones.
+      if (props.approx) dict.Approx = 1;
       page.pushOperators(PDFOperator.of('BDC', [PDFName.of('DPEdit'), ctx.obj(dict)]));
     }
     list.forEach((w, j) => {
@@ -1004,7 +1072,7 @@ export async function imagesToPdf(images, o = {}) {
   const d = await PDFDocument.create();
   for (const im of images) {
     const img = im.mime === 'image/png' ? await d.embedPng(im.bytes) : await d.embedJpg(im.bytes);
-    let [w, h] = imagePageSize(img.width, img.height, imageDpi(im.bytes, im.mime));
+    let [w, h] = imagePageSize(img.width, img.height, im.dpi || imageDpi(im.bytes, im.mime));
     if (o.pageSize) {
       const s = Math.min(o.pageSize.width / w, o.pageSize.height / h, 1);
       w *= s; h *= s;

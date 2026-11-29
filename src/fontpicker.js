@@ -37,7 +37,7 @@ export function fontPicker(value, onPick) {
     const f = familyInfo(name);
     const ok = !!f && f.embeddable;
     const span = h('span', { class: 'fp-name' }, label || name);
-    const el = h('div', { class: `fp-item${ok ? '' : ' disabled'}${name === value ? ' current' : ''}`, role: 'option', title: ok ? name : NO_EMBED, data: { font: name } }, span);
+    const el = h('div', { class: `fp-item${ok ? '' : ' disabled'}${name === value ? ' current' : ''}`, role: 'option', title: ok ? (f.bundled ? `${name} (comes with DocPilot)` : name) : NO_EMBED, data: { font: name } }, span);
     el.addEventListener('pointerdown', (e) => { e.preventDefault(); });
     el.addEventListener('click', () => { if (ok) pick(name); });
     // The preview in its own typeface is only loaded when the entry becomes visible.

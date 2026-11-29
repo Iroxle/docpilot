@@ -1,5 +1,5 @@
 // "Edit PDF": change existing text and images directly on the page.
-import { h, ibtn, cssColor, rgbToHex, hexToRgb, errToast, toast, $ } from './util.js';
+import { h, ibtn, cssColor, rgbToHex, hexToRgb, errToast, toast, macText, $ } from './util.js';
 import { loadForEdit, saveDoc, getStyledFont, drawTextBlock, textBlockBox, fillRects, sanitizeFor, gcObjects } from './pdf/ops.js';
 import { blockLines, replacedText } from './pdf/replace.js';
 import { PDFDocument, PDFOperator, PDFName, PDFString, rgb } from '@cantoo/pdf-lib';
@@ -8,9 +8,10 @@ import { interpret, removeTextInPage, removeImageInPage, moveImage, deleteImage,
 import { fixUnmapped } from './pdf/glyphs.js';
 import { readFont, pdfjs, RENDER_OPTS } from './document.js';
 import { startDrag } from './overlay.js';
-import { mapFamily, cssFamily, cssFamilyReady, wordDefault, familyInfo } from './fonts.js';
+import { mapFamily, missingFont, cssFamily, cssFamilyReady, wordDefault, familyInfo } from './fonts.js';
 import { fontPicker } from './fontpicker.js';
 import { RichInput, sameStyle, normalizeRow, lineRuns, cellLayout } from './richedit.js';
+import { freeArea, covered, inkBoxes } from './pdf/space.js';
 
 export { mapFamily };
 
@@ -147,8 +148,9 @@ function mergeBlocks(blocks) {
 function blockArea(crop, rect, s, o) {
   const top = rect[3] + s.size * 0.08;
   if (o.fixedWidth) return [rect[0], rect[1], rect[2], top];
-  if (s.align === 'right') return [Math.min(rect[0], crop.x + 18), rect[1], rect[2], top];
-  return [rect[0], rect[1], Math.max(rect[2], crop.x + crop.width - 18), top];
+  // The free space beside the block (see freeArea): text wraps there instead of running into a neighbor.
+  if (s.align === 'right') return [Math.min(rect[0], Math.max(crop.x + 18, s.minLeft ?? -Infinity)), rect[1], rect[2], top];
+  return [rect[0], rect[1], Math.max(rect[2], Math.min(crop.x + crop.width - 18, s.maxRight ?? Infinity)), top];
 }
 /** Parts of a text block that do not lie on the image below (the image with the largest overlap). */
 function outsideImage(page, box) {
@@ -278,6 +280,8 @@ export class PageEditor {
     this.app.overlay.setTool('edit');
     for (const n of this.viewer.nodes) this.renderPage(n.i);
     this.renderBar();
+    // Frames around the spots that changed since the document was opened.
+    this.app.original?.refresh();
   }
   disable() {
     if (!this.on) return;
@@ -286,6 +290,7 @@ export class PageEditor {
     document.body.classList.remove('pdf-editing');
     for (const n of this.viewer.nodes) [...n.el.children].filter((c) => c.classList.contains('edit')).forEach((c) => c.remove());
     const bar = $('#propbar'); bar.hidden = true; bar.replaceChildren();
+    this.app.original?.refresh();
   }
   invalidate() { this.cache.clear(); }
 
@@ -313,12 +318,20 @@ export class PageEditor {
       if (Array.isArray(bg) && bg.length === 3) { b.bg = bg; b.ocrBg = bg; }
       // Right-aligned text (a changed number in a table column) stays right-aligned the next time it is edited.
       if (b.mark && markProps.get(b.mark)?.Align === 'right') b.align = 'right';
+      // Shadow and outline that the editor gave the text (taken over from text in an image).
+      const sh = b.mark ? markProps.get(b.mark)?.Shadow : null; const ol = b.mark ? markProps.get(b.mark)?.Outline : null;
+      if (Array.isArray(sh) && sh.length === 6) b.shadow = { dx: sh[0], dy: sh[1], color: sh.slice(2, 5), on: !!sh[5] };
+      if (Array.isArray(ol) && ol.length === 5) b.outline = { width: ol[0], color: ol.slice(1, 4), on: !!ol[4] };
       const props = b.mark ? ocrMarks.get(b.mark) : null;
       if (props) {
         // Recognized paragraph with details from text recognition: font, bold and tracking as in the image.
         const own = textObjs.filter((o) => o.mark === b.mark);
         const fam = props.font && familyInfo(props.font)?.embeddable ? props.font : mapFamily('Arial');
-        Object.assign(b, { family: fam, bold: props.bold, italic: false, color: [0, 0, 0], hscale: props.tz / 100 });
+        Object.assign(b, { family: fam, bold: props.bold, italic: props.italic, color: [0, 0, 0], hscale: props.tz / 100 });
+        // No installed font fit the letters exactly: the bar says that the font is only the most similar one.
+        if (props.approx) b.fontApprox = true;
+        // The fonts that fit best in the image (to choose from), only those installed here.
+        if (props.fonts) b.fonts = props.fonts.filter((f) => familyInfo(f.family)?.embeddable);
         b.order = Math.max(-1, ...own.map((o) => parsed.indexOf(o)));
         if (own.length && own.every((o) => o.invisible)) {
           b.ocr = true; b.words = own.map((o) => o.bbox);
@@ -338,6 +351,8 @@ export class PageEditor {
       const hits = (o) => o.bbox[0] < b.rect[2] && o.bbox[2] > b.rect[0] && o.bbox[1] < b.rect[3] && o.bbox[3] > b.rect[1];
       const hit = textObjs.find((o) => o.mark === b.mark && hits(o)) || textObjs.find(hits);
       b.family = mapFamily(hit?.baseFont || '');
+      // The PDF's own font when it is not installed: the bar says so, and that the most similar font is used.
+      b.fontOrig = missingFont(hit?.baseFont || '');
       b.bold = /bold|black|heavy/i.test(hit?.baseFont || ''); b.italic = /italic|oblique/i.test(hit?.baseFont || '');
       b.color = hit?.color || [0, 0, 0];
       cellStyles(b, textObjs);
@@ -587,7 +602,7 @@ export class PageEditor {
     const hs = () => o.hscale || 1;
     const baseW = (o.fixedWidth ? css.width : Math.max(css.width + 2, o.isNew ? 24 : 0)) / hs(); const baseH = lines * lineH;
     const PAD = 6;
-    const ta = h('textarea', { class: 'eb-input', spellcheck: 'true', wrap: o.fixedWidth ? 'soft' : 'off', style: { left: `${PAD}px`, top: `${PAD}px`, width: `${baseW}px`, height: `${baseH}px`, font, lineHeight: `${lineH}px`, color: cssColor(o.color), whiteSpace: o.fixedWidth ? 'pre-wrap' : 'pre', transformOrigin: '0 0', transform: `scaleX(${hs()})`, ...(o.ocrBg ? { background: cssColor(o.ocrBg) } : {}) } });
+    const ta = h('textarea', { class: 'eb-input', spellcheck: 'true', wrap: o.fixedWidth ? 'soft' : 'off', style: { left: `${PAD}px`, top: `${PAD}px`, width: `${baseW}px`, height: `${baseH}px`, font, lineHeight: `${lineH}px`, color: cssColor(o.color), whiteSpace: o.fixedWidth ? 'pre-wrap' : 'pre', transformOrigin: '0 0', transform: `scaleX(${hs()})`, ...(o.ocrBg ? { background: cssColor(o.ocrBg) } : {}), ...this.effectCss(o) } });
     ta.value = o.text;
     // The dashed frame is used for moving, even while typing.
     const frame = h('div', { class: 'eb-frame', title: 'Drag the frame to move', style: { left: `${css.left - PAD}px`, top: `${top - PAD}px` } }, ta);
@@ -601,6 +616,7 @@ export class PageEditor {
       ta.style.height = `${Math.max(baseH, ta.scrollHeight)}px`;
       frame.style.width = `${ta.offsetWidth * hs() + 2 * PAD}px`; frame.style.height = `${ta.offsetHeight + 2 * PAD}px`;
       if (anchorRight) frame.style.left = `${css.left + css.width + PAD - parseFloat(frame.style.width) + input.shiftX}px`;
+      if (this.input === input) this.checkFit();
     };
     const input = { ta, frame, o, i, move: [0, 0], fit, shiftX: 0 };
     ta.addEventListener('input', fit);
@@ -759,8 +775,10 @@ export class PageEditor {
     this.pendingSelect = select ? { i, ...select } : null;
     const before = this.viewer.node(i)?.canvas || null;
     let ok = false;
+    this.notes = new Set();
     try { ok = await this.doc.mutate(fn, { pages: [i], skipCheck: true }); }
     catch (e) { this.pendingSelect = null; this.hold = null; this.cache.delete(i); this.renderPage(i); throw e; }
+    this.showNotes(ok);
     this.cache.delete(i);
     if (!ok) this.pendingSelect = null;
     this.hold = ok && before ? { i, canvas: before } : null;
@@ -782,11 +800,18 @@ export class PageEditor {
     // new format: when only moved, it stays exactly as it is (same font, size and glyphs); a block with columns or mixed
     // fonts keeps the font, size and place of each cell when its text changes.
     const plain = Object.keys(style).every((k) => k === 'mark' || style[k] === undefined);
-    if (plain && !o.ocr && !o.isNew && !o.bg && o.align !== 'right' && o.lines) {
+    // (Text with a shadow or an outline is always set again: copying its text alone would lose them.)
+    if (plain && !o.ocr && !o.isNew && !o.bg && o.align !== 'right' && o.lines && !o.shadow && !o.outline) {
       if (rect && text === o.text) { if (this.moveExact(d, i, o, rect, style.mark)) return d; }
       else if (o.complex && await this.setCells(d, i, o, text, rect, style.mark)) return d;
     }
-    const s = { family: o.family, bold: o.bold, italic: o.italic, color: o.color, size: o.size, align: o.align, hscale: o.hscale || 1, ...style };
+    const s = { family: o.family, bold: o.bold, italic: o.italic, color: o.color, size: o.size, align: o.align, hscale: o.hscale || 1, shadow: o.shadow || null, outline: o.outline || null, ...style };
+    // Where the block may grow without covering anything (only in place, not when moved).
+    const obstacles = rect ? null : await this.obstacles(i, o);
+    if (obstacles) {
+      const free = freeArea(o.rect, obstacles, this.pageBounds(d, i));
+      s.maxRight = free[2]; s.minLeft = free[0];
+    }
     // Recognized paragraph with unchanged text (only moved or formatted): lines stay as in the image.
     const keepLines = o.ocr && o.origText && text === o.text;
     const body = keepLines ? o.origText : text;
@@ -795,13 +820,23 @@ export class PageEditor {
     // Recognized text from a scan: really remove the old letters from the image, new text in their color.
     if (o.ocr) {
       const r = await this.eraseScanText(d, i, o);
-      if (!style.color && r.color) s.color = r.color;
+      if (r.warn) this.note('background');
+      // With an outline, the color of the letters is the one inside it (not a mix of both).
+      const color = r.effects?.text || r.color;
+      if (!style.color && color) s.color = color;
+      // Shadow and outline as in the image (unless switched off in the bar).
+      if (r.effects?.shadow && !('shadow' in style)) s.shadow = { ...r.effects.shadow, on: true };
+      if (r.effects?.outline && !('outline' in style)) s.outline = { ...r.effects.outline, on: true };
       // Remember the image background: text that runs beyond the image (new lines at the bottom, longer line)
       // gets the same background there. Otherwise, e.g., light text from a dark-mode screenshot would be
       // invisible on the white paper.
       const bg = o.ocrBg || r.bg || this.sampleOcr(i, o)?.bg;
       if (bg && !s.bg) s.bg = bg;
     } else if (o.bg && !s.bg) s.bg = o.bg;
+    // A new size scales the shadow and the outline with it.
+    const grow = o.size > 0 && s.size > 0 ? s.size / o.size : 1;
+    if (grow !== 1 && s.shadow) s.shadow = { ...s.shadow, dx: s.shadow.dx * grow, dy: s.shadow.dy * grow };
+    if (grow !== 1 && s.outline) s.outline = { ...s.outline, width: s.outline.width * grow };
     // Only remove the text of this block, not other text lying below or above it.
     const removed = removeTextInPage(page, [o.rect], { mark: o.mark || null });
     if (!removed) {
@@ -814,8 +849,15 @@ export class PageEditor {
       return d2;
     }
     // More lines than before in a pasted image: make room there, the rest moves down.
-    if (o.ocr && !keepLines && !rect) await this.makeRoom(d, i, o, body, s, box);
-    await this.drawInto(d, i, body, rect || o.rect, s, box);
+    const room = o.ocr && !keepLines && !rect ? await this.makeRoom(d, i, o, body, s, box) : 0;
+    const drawn = await this.drawInto(d, i, body, rect || o.rect, s, box);
+    // Does the text now cover something it did not cover before? (Not where room was made: there everything moved down.)
+    if (obstacles && drawn && !room) {
+      const inner = [drawn[0] + s.size * 0.25, drawn[1] + s.size * 0.25, drawn[2] - s.size * 0.25, drawn[3] - s.size * 0.25];
+      // Lines of neighboring paragraphs touch with their ascenders and descenders: only a clear overlap counts.
+      const hit = covered(inner, obstacles, s.size * 0.2).filter((ob) => !covered(o.rect, [ob]).length);
+      if (hit.length) this.note('covers');
+    }
     return d;
   }
 
@@ -967,6 +1009,7 @@ export class PageEditor {
       e.text = replacedText(o, e.hits, e.with, flow && { soft: flow.seps.map((x) => x !== '\n'), width: flow.width }, (t) => font.widthOfTextAtSize(sanitizeFor(font, t), o.size) * hs).replace(/\s+$/, '');
     }
     this.selected = null;
+    this.notes = new Set();
     const ok = await this.doc.mutate(async (bytes) => {
       let d = await loadForEdit(bytes);
       for (const e of order) d = await this.setBlockText(d, e.i, e.o, e.text, null, e.mark ? { mark: e.mark } : {}, e);
@@ -975,6 +1018,7 @@ export class PageEditor {
       gcObjects(d);
       return saveDoc(d);
     }, { pages, skipCheck: !!opts.skipCheck });
+    this.showNotes(ok);
     this.cache.clear();
     if (ok && this.on) for (const i of pages) this.renderPage(i);
     this.renderBar();
@@ -987,34 +1031,98 @@ export class PageEditor {
    * Only for images that are an object on the page (pasted screenshot), not for full scanned pages.
    */
   async makeRoom(d, i, o, text, s, box) {
-    if (!text.trim()) return;
+    if (!text.trim()) return 0;
     const page = d.getPage(i);
     const crop = page.getCropBox();
     const cx = (o.rect[0] + o.rect[2]) / 2; const cy = (o.rect[1] + o.rect[3]) / 2;
     const all = interpret(page).items.filter((it) => it.kind === 'image');
     const imgs = all.filter((it) => cx >= it.bbox[0] && cx <= it.bbox[2] && cy >= it.bbox[1] && cy <= it.bbox[3]);
     const img = imgs[imgs.length - 1];
-    if (!img || imageRole(img, all, crop.width * crop.height) !== 'object') return;
+    if (!img || imageRole(img, all, crop.width * crop.height) !== 'object') return 0;
     // Measure in a separate document: extending the image copies the page, and pdf-lib finalizes all
     // open fonts of d while doing so. A font that has not been written with yet would be unusable afterwards.
     const { font } = await getStyledFont(await PDFDocument.create(), s.family, s, text, readFont);
     const lineHeight = box.lineHeight * (s.size / box.size);
     const tb = textBlockBox(font, text, blockArea(crop, o.rect, s, box), { size: s.size, align: s.align, lineHeight, hscale: s.hscale });
-    if (!tb) return;
+    if (!tb) return 0;
     // New last baseline (calculated back from the area) compared with the last baseline in the image.
     const newLast = tb[1] + s.size * 0.55;
     const oldLast = o.rect[1] + box.size * 0.24;
     const need = oldLast - newLast;
-    if (need < s.size * 0.3) return;
+    if (need < s.size * 0.3) return 0;
     const bbox = img.bbox.slice();
-    await insertImageRows(d, i, (it) => it.name === img.name && it.bbox.every((v, k) => Math.abs(v - bbox[k]) < 0.5), o.rect[1], need, s.size);
+    return insertImageRows(d, i, (it) => it.name === img.name && it.bbox.every((v, k) => Math.abs(v - bbox[k]) < 0.5), o.rect[1], need, s.size);
   }
+  /** Remembers something the user should know about the change being made (shown afterwards, see showNotes). */
+  note(kind) { this.notes?.add(kind); }
+  /** Tells the user what to check after a change: covered content, a background that may still show the old text. */
+  showNotes(ok) {
+    this.lastNotes = ok && this.notes ? [...this.notes] : [];
+    const undo = macText('Ctrl+Z');
+    if (this.lastNotes.includes('covers')) toast(`The changed text now lies over other content. Undo with ${undo}, or make it smaller or shorter.`, 'warn');
+    if (this.lastNotes.includes('background')) toast('The background behind the changed text could not be rebuilt perfectly. Please check the spot.', 'warn');
+    this.notes = null;
+  }
+
+  /** Usable area of a page for text: the crop box without a margin of 18 pt at the sides. */
+  pageBounds(d, i) {
+    const c = d.getPage(i).getCropBox();
+    return [c.x + 18, c.y, c.x + c.width - 18, c.y + c.height];
+  }
+
+  /**
+   * What a text block must not cover when it grows: the other text blocks, images that it does not lie on and, if the
+   * background around it is calm, everything visible on the page there (pictures and logos in a scan, lines). In page
+   * coordinates.
+   */
+  async obstacles(i, o) {
+    const list = await this.objects(i);
+    const cx = (o.rect[0] + o.rect[2]) / 2; const cy = (o.rect[1] + o.rect[3]) / 2;
+    const out = [];
+    for (const x of list) {
+      if (x === o || (x.kind === 'text' && o.mark && x.mark === o.mark) || (x.kind === 'text' && x.text === o.text && x.rect.every((v, k) => Math.abs(v - o.rect[k]) < 0.5))) continue;
+      if (x.kind === 'image' && cx >= x.rect[0] && cx <= x.rect[2] && cy >= x.rect[1] && cy <= x.rect[3]) continue;
+      out.push(x.rect);
+    }
+    try { out.push(...this.inkNear(i, o, list)); } catch (e) { console.warn('Free space', e); }
+    return out;
+  }
+
+  /** Visible things around a block on the rendered page (see inkBoxes), as page rectangles. */
+  inkNear(i, o, list) {
+    const n = this.viewer.node(i);
+    if (!n?.canvas || !n.el.clientWidth) return [];
+    const ratio = n.canvas.width / n.el.clientWidth;
+    const vb = this.viewer.viewport(i).viewBox;
+    // A band from a little left of the block to the right edge, from a few lines below it to a line above it.
+    const line = Math.min(o.size, (o.rect[3] - o.rect[1]) / Math.max(1, o.lines?.length || 1));
+    const band = [Math.max(vb[0], o.rect[0] - line * 2), o.rect[1] - line * 3, vb[2], o.rect[3] + line];
+    const css = this.viewer.rectToCss(i, band);
+    const x = Math.max(0, Math.floor(css.left * ratio)); const y = Math.max(0, Math.floor(css.top * ratio));
+    const w = Math.min(n.canvas.width - x, Math.ceil(css.width * ratio)); const hh = Math.min(n.canvas.height - y, Math.ceil(css.height * ratio));
+    if (w < 4 || hh < 4) return [];
+    const img = n.canvas.getContext('2d').getImageData(x, y, w, hh);
+    const bgc = (o.ocrBg || this.sampleOcr(i, o)?.bg || [1, 1, 1]).map((v) => v * 255);
+    // Leave out the block itself and the other text blocks (they count with their own rectangles).
+    const px = (r) => { const c = this.viewer.rectToCss(i, r); return [c.left * ratio - x - 2, c.top * ratio - y - 2, (c.left + c.width) * ratio - x + 2, (c.top + c.height) * ratio - y + 2]; };
+    const skip = [px(o.rect), ...(o.words || []).map(px), ...list.filter((t) => t.kind === 'text').map((t) => px(t.rect))];
+    const cell = Math.max(3, Math.round(o.size * this.viewer.scale * ratio * 0.2));
+    const boxes = inkBoxes(img, bgc, cell, skip);
+    if (!boxes) return [];
+    const vp = this.viewer.viewport(i);
+    return boxes.map((b) => {
+      const p = vp.convertToPdfPoint((b[0] + x) / ratio, (b[1] + y) / ratio); const q = vp.convertToPdfPoint((b[2] + x) / ratio, (b[3] + y) / ratio);
+      return [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
+    });
+  }
+
   /**
    * Removes the letters of a recognized paragraph from the image below. If there is no image below
    * (text stored as graphics), the words are covered with the background color.
    */
   async eraseScanText(d, i, o) {
-    const r = await eraseInImages(d, i, o.words);
+    // With the shadow and outline of the letters: they go with them, and the new text gets them again.
+    const r = await eraseInImages(d, i, o.words, { effects: true });
     if (r.done) return r;
     const c = this.sampleOcr(i, o);
     const bg = c?.bg || [1, 1, 1];
@@ -1033,7 +1141,7 @@ export class PageEditor {
   }
 
   async drawInto(d, i, text, rect, s, o) {
-    if (!text.trim()) return;
+    if (!text.trim()) return null;
     const { font, fakeBold, fakeItalic } = await getStyledFont(d, s.family, s, text, readFont);
     // Lines stay as they are in the input field. Text is only wrapped where it would go beyond the page edge,
     // or at the width of a dragged-out text box.
@@ -1041,7 +1149,9 @@ export class PageEditor {
     const crop = page.getCropBox();
     const lineHeight = o.lineHeight * (s.size / o.size);
     const area = blockArea(crop, rect, s, o);
-    const opts = { size: s.size, color: s.color, align: s.align, lineHeight, fakeBold, fakeItalic, hscale: s.hscale };
+    // Shadow and outline (those switched off in the bar are only remembered, so they can be switched on again).
+    const fx = { shadow: s.shadow?.on ? s.shadow : null, outline: s.outline?.on ? s.outline : null };
+    const opts = { size: s.size, color: s.color, align: s.align, lineHeight, fakeBold, fakeItalic, hscale: s.hscale, ...fx };
     // Background only where the text does not lie on the image it comes from (and only if it is not white).
     const bg = Array.isArray(s.bg) && s.bg.length === 3 && Math.min(...s.bg) < 0.94 ? s.bg : null;
     const pieces = bg ? outsideImage(page, textBlockBox(font, text, area, opts)) : [];
@@ -1049,10 +1159,16 @@ export class PageEditor {
     const props = { Id: PDFString.of(s.mark || newMark()) };
     if (bg) props.Bg = bg.map((v) => Math.round(v * 1000) / 1000);
     if (s.align === 'right') props.Align = PDFString.of('right');
+    // /Shadow [dx dy r g b on] and /Outline [width r g b on] (page units, colors 0..1, on 1 or 0).
+    const r3 = (v) => Math.round(v * 1000) / 1000;
+    if (s.shadow) props.Shadow = [s.shadow.dx, s.shadow.dy, ...s.shadow.color, s.shadow.on ? 1 : 0].map(r3);
+    if (s.outline) props.Outline = [s.outline.width, ...s.outline.color, s.outline.on ? 1 : 0].map(r3);
     page.pushOperators(PDFOperator.of('BDC', [PDFName.of(EDIT_TAG), d.context.obj(props)]));
     for (const p of pieces) page.drawRectangle({ x: p[0], y: p[1], width: p[2] - p[0], height: p[3] - p[1], color: rgb(...bg) });
     drawTextBlock(page, font, text, area, opts);
     page.pushOperators(PDFOperator.of('EMC'));
+    // The area the text takes, for the check whether it covers anything.
+    return textBlockBox(font, text, area, opts);
   }
 
   async remove() {
@@ -1090,6 +1206,7 @@ export class PageEditor {
       if (!o.isNew) this.input.styled = { ...(this.input.styled || {}), ...st };
       const ta = this.input.ta;
       ta.style.font = this.fontCss(o); ta.style.lineHeight = `${o.lineHeight * this.viewer.scale}px`; ta.style.color = cssColor(o.color);
+      Object.assign(ta.style, this.effectCss(o));
       this.input.fit();
       const input = this.input;
       if (st.family) cssFamilyReady(o.family).then(() => { if (this.input === input) input.fit(); });
@@ -1116,9 +1233,88 @@ export class PageEditor {
     }, i);
   }
 
+  /**
+   * Switches for the shadow and the outline that text taken over from an image keeps (only when it has them): off, the
+   * effect is only remembered, so it can be switched on again.
+   */
+  effectToggles(o) {
+    const keep = (e) => e.preventDefault();
+    const toggle = (key, label, what) => h('button', {
+      class: `ib ${o[key].on ? 'active' : ''}`, type: 'button', data: { effect: key }, onpointerdown: keep,
+      title: `${what} as in the image: ${o[key].on ? 'click to remove it' : 'click to add it again'}`,
+      onclick: () => this.restyle({ [key]: { ...o[key], on: !o[key].on } }),
+    }, label);
+    return [o.shadow && toggle('shadow', 'Shadow', 'Shadow'), o.outline && toggle('outline', 'Outline', 'Outline')].filter(Boolean);
+  }
+  /** Shadow and outline of a block for the input field, in screen pixels (the outline only outside the letters). */
+  effectCss(o) {
+    const sc = this.viewer.scale;
+    const sh = o.shadow?.on ? o.shadow : null; const ol = o.outline?.on ? o.outline : null;
+    return {
+      textShadow: sh ? `${sh.dx * sc}px ${-sh.dy * sc}px 0 ${cssColor(sh.color)}` : '',
+      webkitTextStroke: ol ? `${ol.width * 2 * sc}px ${cssColor(ol.color)}` : '',
+      paintOrder: ol ? 'stroke fill' : '',
+    };
+  }
+
+  /** Choice of the best-fitting fonts for recognized text, with a preview right in the image. */
+  fontMatches(o, i) {
+    const same = (f) => f.family === o.family && !!f.bold === !!o.bold && !!f.italic === !!o.italic;
+    const chips = o.fonts.slice(0, 3).map((f, k) => {
+      const label = `${f.family}${f.bold ? ' Bold' : ''}${f.italic ? ' Italic' : ''}`;
+      return h('button', {
+        class: `font-match ${same(f) ? 'active' : ''}`, type: 'button', data: { family: f.family },
+        title: `${k === 0 ? 'Fits best' : `Fits ${k === 1 ? 'second' : 'third'} best`}: ${label}. Point at it to see it in the image, click to use it.`,
+        style: { font: `${f.italic ? 'italic ' : ''}${f.bold ? '700 ' : ''}13px ${cssFamily(f.family)}` },
+        onpointerenter: () => this.previewFont(o, i, f), onpointerleave: () => this.previewFont(null),
+        onclick: () => { this.previewFont(null); if (!same(f)) this.restyle({ family: f.family, bold: f.bold, italic: f.italic }); },
+      }, label);
+    });
+    // No installed font fits exactly: the chips are the most similar ones.
+    const label = o.fontApprox ? this.substituteNote(null) : h('span', { class: 'fm-label' }, 'Fits:');
+    return h('span', { class: 'font-matches' }, label, ...chips);
+  }
+  /**
+   * Note that the original font is not installed and that the most similar one is used, followed by the font picker or
+   * the best fonts. PDF text names its font ("Original: Gotham Book (not installed) · Most similar font:"); for text in
+   * an image (name null) DocPilot only knows that no installed font fits the letters exactly.
+   */
+  substituteNote(name) {
+    if (!name) {
+      return h('span', { class: 'font-sub', title: 'None of the installed fonts matches the letters in the image exactly: the original font is probably not installed here. Changed text is set in the most similar font; the image keeps the original wherever you change nothing.' }, 'No installed font matches exactly · Most similar font:');
+    }
+    return h('span', { class: 'font-sub', title: `This text is set in ${name}, which is not installed here. Changed text is set in the most similar font; text you do not change keeps its original font.`, data: { original: name } }, 'Original: ', h('b', {}, name), ' (not installed) · Most similar font:');
+  }
+  /** Shows the paragraph in another font over the image (on the image's background), until the pointer leaves. */
+  previewFont(o, i, f) {
+    this.fontPreview?.remove(); this.fontPreview = null;
+    if (!o || !f) return;
+    const scale = this.viewer.scale;
+    const css = this.viewer.rectToCss(i, o.rect);
+    const c = this.sampleOcr(i, o);
+    const st = { ...o, family: f.family, bold: f.bold, italic: f.italic };
+    const el = h('div', { class: 'font-preview', 'aria-hidden': 'true', style: {
+      left: `${css.left}px`, top: `${css.top}px`, minWidth: `${css.width}px`, minHeight: `${css.height}px`,
+      font: this.fontCss(st), lineHeight: `${o.lineHeight * scale}px`, color: cssColor(c?.text || o.color || [0, 0, 0]),
+      background: cssColor(c?.bg || o.ocrBg || [1, 1, 1]), whiteSpace: o.fixedWidth ? 'pre-wrap' : 'pre', width: o.fixedWidth ? `${css.width}px` : 'auto',
+    } }, o.text);
+    this.layer(i).append(el);
+    this.fontPreview = el;
+    cssFamilyReady(f.family).catch(() => {});
+  }
+
   renderBar() {
     if (!this.on) return;
+    this.previewFont(null);
     const bar = $('#propbar');
+    const orig = this.app.original;
+    // While the original is shown, editing pauses: the bar only has the switch back.
+    if (orig?.on) {
+      bar.replaceChildren(h('span', { style: { color: 'var(--ink2)' } }, 'Original: the document as it was opened. Changed spots are framed; editing is paused.'), orig.button());
+      bar.hidden = false;
+      this.showGuides(null);
+      return;
+    }
     const sel = this.selected;
     const items = [];
     if (!sel) items.push(h('span', { style: { color: 'var(--ink2)' } }, 'Click and drag a paragraph or image to move it. Double-click text to edit it.'));
@@ -1130,17 +1326,62 @@ export class PageEditor {
       // In a block with columns or mixed fonts, the format where the caret is.
       const st = (this.input?.o === o && this.input.rich?.styleAt()) || o;
       if (o.ocr) items.push(h('span', { class: 'ocr-tag', title: 'This text was recognized in a scan. When you edit it, the old letters are removed from the image and the text is set again.' }, 'Recognized text'));
+      // The fonts that fit the image best: point at one to see it in the image, click to use it.
+      if (o.ocr && o.fonts?.length > 1 && !this.input) items.push(this.fontMatches(o, i));
+      // The original font is missing here: say so (for PDF text with its name) and that the font shown is the most
+      // similar one.
+      else if (o.ocr ? o.fontApprox : o.fontOrig) items.push(this.substituteNote(o.ocr ? null : o.fontOrig));
       items.push(
         fontPicker(st.family, (family) => this.restyle({ family })),
         h('label', {}, 'Size', h('input', { type: 'number', min: 4, max: 200, step: 0.5, value: Math.round(st.size * 10) / 10, style: { width: '60px' }, onchange: (e) => { const v = parseFloat(e.target.value); if (v >= 4 && v <= 200) this.restyle({ size: v }); } })),
         h('button', { class: `ib ${st.bold ? 'active' : ''}`, type: 'button', title: 'Bold', onpointerdown: keep, onclick: () => this.restyle({ bold: !st.bold }) }, h('b', {}, 'B')),
         h('button', { class: `ib ${st.italic ? 'active' : ''}`, type: 'button', title: 'Italic', onpointerdown: keep, onclick: () => this.restyle({ italic: !st.italic }) }, h('i', {}, 'I')),
         h('label', {}, 'Color', h('input', { type: 'color', value: rgbToHex(st.color || [0, 0, 0]), onchange: (e) => this.restyle({ color: hexToRgb(e.target.value) }) })),
+        ...this.effectToggles(o),
         this.input ? h('button', { class: 'btn primary', type: 'button', onpointerdown: keep, onclick: () => this.commitInput() }, 'Done') : h('button', { class: 'btn', type: 'button', onclick: () => this.startText(o, i) }, 'Edit text'),
         h('span', { class: 'spacer' }), ibtn('trash', o.isNew ? 'Discard' : 'Delete text', () => this.remove()),
       );
     }
+    if (orig && !this.input) items.push(orig.button(!!sel));
     bar.replaceChildren(...items);
     bar.hidden = false;
+    this.showGuides(sel && sel.o.kind === 'text' && !sel.o.isNew ? sel : null);
+  }
+
+  /**
+   * Guide lines for the selected text: a dashed frame around the free space (up to the neighboring text, pictures and
+   * lines), so it is clear how far the text may grow. The input field turns orange when the text runs beyond it.
+   */
+  showGuides(sel) {
+    const token = (this.guideToken = (this.guideToken || 0) + 1);
+    // The page's frames are rebuilt after each change: the guide is drawn again then.
+    if (this.guide && (!sel || this.guide.o !== sel.o || !this.guide.el.isConnected)) { this.guide.el.remove(); this.guide = null; }
+    if (!sel || this.guide) { this.checkFit(); return; }
+    const { o, i } = sel;
+    this.obstacles(i, o).then((obs) => {
+      if (token !== this.guideToken || !this.on || this.selected?.o !== o) return;
+      const vb = this.viewer.viewport(i).viewBox;
+      const free = freeArea(o.rect, obs, [Math.min(vb[0], vb[2]) + 18, Math.min(vb[1], vb[3]), Math.max(vb[0], vb[2]) - 18, Math.max(vb[1], vb[3])]);
+      const css = this.viewer.rectToCss(i, free);
+      const el = h('div', { class: 'eb-free', title: 'Free space: the text can grow up to these lines without covering anything', style: { left: `${css.left}px`, top: `${css.top}px`, width: `${css.width}px`, height: `${css.height}px` } });
+      this.layer(i).append(el);
+      this.guide = { o, i, el, css, free };
+      this.checkFit();
+    }).catch((e) => console.warn('Guides', e));
+  }
+  /** Marks the input field (and the guide) when the text being typed runs beyond the free space. */
+  checkFit() {
+    const g = this.guide; const c = this.input;
+    if (!g) return;
+    let over = false;
+    if (c && c.o === g.o && c.frame?.isConnected) {
+      const f = c.frame.getBoundingClientRect(); const n = this.viewer.node(g.i).el.getBoundingClientRect();
+      // The frame has a margin of 6 px around the text.
+      const l = f.left - n.left + 6; const t = f.top - n.top + 6; const r = f.right - n.left - 6; const b = f.bottom - n.top - 6;
+      over = l < g.css.left - 1 || t < g.css.top - 1 || r > g.css.left + g.css.width + 1 || b > g.css.top + g.css.height + 1;
+      c.frame.classList.toggle('over', over);
+      c.frame.title = over ? 'The text runs beyond the free space and would cover other content' : 'Drag the frame to move';
+    }
+    g.el.classList.toggle('over', over);
   }
 }

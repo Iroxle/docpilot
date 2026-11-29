@@ -13,10 +13,11 @@ contextBridge.exposeInMainWorld('dp', {
   reveal: inv('reveal'), openExternal: inv('open-external'), openPath: inv('open-path'),
   recentGet: inv('recent-get'), recentAdd: inv('recent-add'), recentRemove: inv('recent-remove'), recentThumb: inv('recent-thumb'),
   settingsGet: inv('settings-get'), settingsSet: inv('settings-set'),
-  font: inv('font'), fonts: inv('fonts'), fontFace: inv('font-face'), srgbIcc: inv('srgb-icc'), clipboardImage: inv('clipboard-image'), clipboardWriteImage: inv('clipboard-write-image'),
+  font: inv('font'), fonts: inv('fonts'), fontFace: inv('font-face'), fontShapes: inv('font-shapes'), heicToPng: inv('heic-to-png'), srgbIcc: inv('srgb-icc'), clipboardImage: inv('clipboard-image'), clipboardWriteImage: inv('clipboard-write-image'),
   officeAvailable: inv('office-available'), officeToPdf: inv('office-to-pdf'), scan: inv('scan'),
   autosaveWrite: inv('autosave-write'), autosaveRemove: inv('autosave-remove'), autosaveRead: inv('autosave-read'), autosaveList: inv('autosave-list'),
   htmlToPdf: inv('html-to-pdf'), printers: inv('printers'), print: inv('print'),
+  aiStatus: inv('ai-status'), aiInstall: inv('ai-install'), aiCancel: inv('ai-cancel'), aiRemove: inv('ai-remove'), onAiProgress: listen('ai-progress'),
   pathForFile: (f) => webUtils.getPathForFile(f),
   onCommand: listen('command'), onOpenPaths: listen('open-paths'), onRequestClose: listen('request-close'),
 });

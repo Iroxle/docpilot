@@ -2,6 +2,69 @@
 
 All notable changes to DocPilot are listed here, newest first.
 
+## 1.3.0 (2026-11-29)
+
+### New
+
+- **Open images like PDFs.** PNG, JPEG, WebP and TIFF images (also TIFF files with several pages and fax TIFFs), as
+  well as GIF and BMP, open with Open (Ctrl+O), a double-click, "Open with" and drag and drop. Their text is
+  recognized right away and can be edited. **Save** writes the image again, in its own format and at its own
+  resolution, with comments and stamps drawn in (GIF and BMP as PNG under a new name); **Save as** also offers PDF
+  (keeps the recognized text) and the other image formats. Several pages are saved as one TIFF, or as one image per
+  page in the other formats.
+- **HEIC photos from an iPhone** open the same way. DocPilot uses the operating system to read them (on Windows the
+  "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store, on a Mac nothing extra) and turns them
+  upright as the camera recorded them. After editing they are saved as JPEG next to the photo; the photo itself stays.
+- **The font of text in images is recognized much better.** Instead of about a dozen common fonts, DocPilot compares
+  all installed fonts with the letters in the image (their shape, proportions, stroke weight and slant), for each
+  paragraph, including bold and italic. When you edit recognized text, the three best-fitting fonts appear to choose
+  from; pointing at one shows the paragraph in that font right in the image.
+- **No more patches where text in an image was changed.** When text in a picture is edited, made smaller or larger,
+  the spot of the old letters is filled with the background as it continues: gradients run through smoothly, and
+  stripes, dots, grain and the texture of a photo are carried on from nearby instead of a flat patch of color. If a
+  spot still might show, DocPilot says so.
+- **Larger text without damage.** Text that grows wraps before the next thing beside it (another paragraph, a picture,
+  a logo, a line) instead of running into it, also in newspaper columns. If it still covers something, DocPilot warns
+  right away (Ctrl+Z undoes it). While a paragraph is selected, dashed guide lines show how much free space there is
+  around it, and the input field turns orange as soon as the text runs beyond it.
+- **Show original.** A switch in the bar of "Edit PDF" (also under View, in the command search and with Ctrl+Shift+O)
+  shows the document as it was opened, with the spots that changed since framed; editing pauses until you switch
+  back. The frames are also shown while "Edit PDF" is open; they appear only on the screen, never in the file or the
+  printout. Every change can still be undone with Ctrl+Z (⌘Z on a Mac), and the frames follow undo and redo. Pages
+  that were moved, deleted or added since are taken into account.
+- **12 free fonts come with DocPilot**: Montserrat, Roboto, Open Sans, Lato, Poppins, Playfair Display, Oswald,
+  Raleway, Bebas Neue, Merriweather, Nunito and Dancing Script, in all their weights and with italics (Merriweather in
+  its four main styles), under the SIL Open Font License. They are in the font list like installed fonts, and text in
+  images set in them is recognized on every computer, also on a Mac.
+- **Most similar font when the original is missing.** If the font of PDF text is not installed, the bar of "Edit PDF"
+  names it ("Original: Gotham Book (not installed)") and changed text is set in the most similar font, also for widely
+  used fonts by name (e.g. Montserrat for Gotham, Poppins for Futura, Playfair Display for Didot). For text in an image,
+  DocPilot says when no installed font matches the letters exactly and offers the most similar ones.
+- **Phone photos of a sheet are straightened.** When a photo (JPEG, HEIC, WebP) shows a sheet lying at an angle or in
+  perspective on a table, a note offers to straighten it: the corners are found (and can be moved), the sheet becomes
+  upright and rectangular in its real proportions, and uneven light and shadows are evened out while the colors stay.
+  "Save" then writes a new image ("...-straightened"); the photo itself stays as it was.
+- **Text with a shadow or an outline in images.** Headings and lines with a drop shadow or a colored outline (posters,
+  flyers, sale signs) are read, and when you change such text, the shadow and the outline go with the old letters and
+  the new text gets the same ones, in the same colors and the same size. The text itself stays one real text: search
+  and copy find it once. "Shadow" and "Outline" in the bar of "Edit PDF" switch an effect off and on again.
+- **Optional AI package.** Under Preferences > AI package, DocPilot can download an AI package once (about 56 MB). It
+  reads text that the normal text recognition misses, such as a heading with an outline on a photo, and rebuilds the
+  background on photos more naturally when text in an image is changed. It runs entirely on this computer, and it can
+  be switched off or removed again. The parts come from their original sources (PaddleOCR from PaddlePaddle, MI-GAN
+  from Picsart AI Research, ONNX Runtime from Microsoft); each file is checked before it is installed.
+
+### Improved
+
+- **Text recognition in images** reads large, bold headings on colored backgrounds, gradients and photos (they were
+  often missed), keeps narrow newspaper columns apart, and no longer takes a logo or a colored square for a letter.
+- **Font recognition in images** no longer puts fonts aside that also contain other scripts (such as Poppins with
+  Devanagari or Merriweather): they were taken for fonts of another script and rarely chosen.
+- **Very large headings in images** (posters, flyers) are read: a large area that the first reading left out or read
+  as nonsense is read a second time, made smaller and prepared on its own, also white lettering on a dark gradient.
+- **Changed text on a gradient** leaves no lighter or darker patch: the spot of the old letters follows the gradient in
+  each color instead of taking one color.
+
 ## 1.2.0 (2026-11-27)
 
 ### New

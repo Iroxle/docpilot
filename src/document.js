@@ -4,6 +4,7 @@ import { PDFDocument } from '@cantoo/pdf-lib';
 import { loadDoc, loadForEdit, saveDoc, cryptoRandom, gcObjects } from './pdf/ops.js';
 import { stripAndImport, writeAnnotations } from './pdf/annots.js';
 import { appendUpdate } from './pdf/incremental.js';
+import { mapOriginal, touchPages } from './pdf/changes.js';
 import { formDialog, messageBox, fileBase } from './util.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = 'pdfjs/pdf.worker.min.mjs';
@@ -83,6 +84,9 @@ export class Doc {
       ({ pdf } = await this.openPdf(this.bytes));
     }
     this.pdf = pdf;
+    // The document as it was opened, with its comments (for "Show original"); no copy, the bytes are not changed.
+    // origMap: which page of it each page is now (null: the same); touched: the pages changed since (null: maybe all).
+    this.original = this.bytes; this.origPages = pdf.numPages; this.origMap = null; this.touched = new Set();
     if (this.bytes.length < MAX_ANNOT_IMPORT && !this.signed) {
       try {
         const r = await stripAndImport(this.bytes);
@@ -143,7 +147,19 @@ export class Doc {
   allAnnots() { return [...this.annots.entries()].sort((a, b) => a[0] - b[0]).flatMap(([, l]) => l); }
   find(id) { return this.allAnnots().find((a) => a.id === id); }
 
-  state() { return { bytes: this.bytes, annots: clone(this.annots) }; }
+  state() { return { bytes: this.bytes, annots: clone(this.annots), origMap: this.origMap, touched: this.touched }; }
+
+  /** The page of the document as it was opened that page i is now (-1: a page added since). */
+  origPage(i) { return this.origMap ? (this.origMap[i] ?? -1) : (i < this.origPages ? i : -1); }
+  /** The document as it was opened, read with PDF.js on first use (see "Show original"). */
+  originalPdf() {
+    if (!this._origPdf) this._origPdf = pdfjs.getDocument({ data: this.original.slice(), ...RENDER_OPTS }).promise;
+    return this._origPdf;
+  }
+  closeOriginal() {
+    const p = this._origPdf; this._origPdf = null;
+    p?.then((pdf) => pdf.loadingTask.destroy()).catch(() => {});
+  }
   pushUndo() {
     this.undoStack.push(this.state());
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
@@ -193,7 +209,8 @@ export class Doc {
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.redoStack = [];
     this.bytes = next;
-    if (r.pageMap) this.remapAnnots(r.pageMap);
+    if (r.pageMap) { this.remapAnnots(r.pageMap); this.origMap = mapOriginal(this.origMap, r.pageMap); }
+    this.touched = touchPages(this.touched, r.pageMap, o.pages);
     await this.swapPdf();
     this.markDirty();
     this.emit('reload', { pages: o.pages, structural: !!r.pageMap || !o.pages });
@@ -216,7 +233,7 @@ export class Doc {
 
   async restore(state) {
     const same = state.bytes === this.bytes;
-    this.bytes = state.bytes; this.annots = state.annots;
+    this.bytes = state.bytes; this.annots = state.annots; this.origMap = state.origMap ?? null; this.touched = state.touched ?? null;
     if (!same) await this.swapPdf();
     this.markDirty();
     this.emit('reload', { structural: !same, annotOnly: same });
@@ -273,7 +290,7 @@ export class Doc {
     const incremental = !!this.saved && (path === this.path || this.signed);
     const out = await this.buildOutput({ incremental });
     await window.dp.writeFile(path, out);
-    this.saved = out; this.path = path; this.fullSave = false;
+    this.saved = out; this.savedOrig = { map: this.origMap, touched: this.touched }; this.path = path; this.fullSave = false;
     this.name = path.split(/[\\/]/).pop();
     this.dirty = false;
     this.emit('dirty');
@@ -288,6 +305,7 @@ export class Doc {
   async revert() {
     this.undoStack = []; this.redoStack = [];
     this.bytes = this.saved; this.annots = new Map();
+    this.origMap = this.savedOrig ? this.savedOrig.map : null; this.touched = this.savedOrig ? this.savedOrig.touched : new Set();
     await this.swapPdf();
     if (!this.signed && this.bytes.length < MAX_ANNOT_IMPORT && !this.security) {
       const r = await stripAndImport(this.bytes);
@@ -298,5 +316,5 @@ export class Doc {
     this.emit('dirty'); this.emit('reload', { structural: true });
   }
 
-  destroy() { if (this.pdf) this.pdf.loadingTask.destroy(); this.listeners.clear(); }
+  destroy() { if (this.pdf) this.pdf.loadingTask.destroy(); this.closeOriginal(); this.listeners.clear(); }
 }

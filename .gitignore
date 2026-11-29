@@ -13,3 +13,7 @@ desktop.ini
 
 # macOS
 .DS_Store
+bench-out/
+
+# Optional AI package (npm run ai:fetch), not part of the repository
+ai-models/

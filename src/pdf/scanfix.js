@@ -210,15 +210,45 @@ export function homography(src, dst) {
 export const applyH = (H, [x, y]) => { const d = H[6] * x + H[7] * y + H[8]; return Math.abs(d) < 1e-12 ? null : [(H[0] * x + H[1] * y + H[2]) / d, (H[3] * x + H[4] * y + H[5]) / d]; };
 
 /**
- * Warps the quadrilateral quad (image pixels) of an RGBA image to an upright rectangle as large as its longer sides
- * (at most maxPixels). Outside the image is white. Returns {width, height, data}.
+ * Width : height of the real rectangle (a sheet) that a camera saw as the quadrilateral q (top left, top right, bottom
+ * right, bottom left, in pixels of a photo w x h): perspective shortens one side more than the other, so the side
+ * lengths in the photo give the wrong proportions. The focal length of the camera follows from the four corners (with
+ * the middle of the photo as its centre); without perspective, the proportions of the parallelogram. Zhang and He,
+ * "Whiteboard scanning and image enhancement" (2007). Returns null if the corners do not allow it.
  */
-export function warp(img, quad, maxPixels = 40e6) {
+export function rectAspect(q, w, h) {
+  const [tl, tr, br, bl] = q;
+  const u0 = w / 2; const v0 = h / 2;
+  const P = (p) => [p[0] - u0, p[1] - v0, 1];
+  const m1 = P(tl); const m2 = P(tr); const m3 = P(bl); const m4 = P(br);
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const c14 = cross(m1, m4);
+  const k2 = dot(c14, m3) / dot(cross(m2, m4), m3);
+  const k3 = dot(c14, m2) / dot(cross(m3, m4), m2);
+  if (!Number.isFinite(k2) || !Number.isFinite(k3)) return null;
+  const n2 = m2.map((v, i) => k2 * v - m1[i]); const n3 = m3.map((v, i) => k3 * v - m1[i]);
+  const f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]);
+  // Barely any perspective (or no real camera fits): the proportions of the parallelogram.
+  const affine = Math.abs(n2[2]) < 1e-6 || Math.abs(n3[2]) < 1e-6 || !(f2 > 0);
+  const len = (n, f) => Math.sqrt((n[0] * n[0] + n[1] * n[1]) / (f * f) + n[2] * n[2]);
+  const r = affine ? Math.hypot(n2[0], n2[1]) / Math.hypot(n3[0], n3[1]) : len(n2, Math.sqrt(f2)) / len(n3, Math.sqrt(f2));
+  return Number.isFinite(r) && r > 0.1 && r < 10 ? r : null;
+}
+
+/**
+ * Warps the quadrilateral quad (image pixels) of an RGBA image to an upright rectangle (at most maxPixels). Its size
+ * follows the longer sides; with opt.camera (a photo taken with a camera) its proportions are those of the real sheet
+ * (see rectAspect); opt.cubic interpolates bicubically (sharper). Outside the image is white. Returns {width, height, data}.
+ */
+export function warp(img, quad, maxPixels = 40e6, opt = {}) {
   const q = orderQuad(quad);
   if (!q) throw new Error('The four corners must enclose an area.');
   const [tl, tr, br, bl] = q;
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   let ow = Math.max(dist(tl, tr), dist(bl, br)); let oh = Math.max(dist(tl, bl), dist(tr, br));
+  const ratio = opt.camera ? rectAspect(q, img.width, img.height) : null;
+  if (ratio) { if (ow / oh > ratio) ow = oh * ratio; else oh = ow / ratio; }
   const k = Math.min(1, Math.sqrt(maxPixels / Math.max(1, ow * oh)));
   ow = Math.max(1, Math.floor(ow * k)); oh = Math.max(1, Math.floor(oh * k));
   const H = homography([[0, 0], [ow, 0], [ow, oh], [0, oh]], [tl, tr, br, bl]);
@@ -234,6 +264,21 @@ export function warp(img, quad, maxPixels = 40e6) {
     if (!(fx > -1 && fy > -1 && fx < w && fy < h)) { out[o] = out[o + 1] = out[o + 2] = 255; continue; }
     const x0 = Math.floor(fx); const y0 = Math.floor(fy); const ax = fx - x0; const ay = fy - y0;
     const cl = (v, n) => Math.min(n - 1, Math.max(0, v));
+    if (opt.cubic) {
+      // Catmull-Rom over 4 x 4 pixels: sharper than bilinear, which softens every edge a little.
+      const wt = (t) => [(-t * t * t + 2 * t * t - t) / 2, (3 * t * t * t - 5 * t * t + 2) / 2, (-3 * t * t * t + 4 * t * t + t) / 2, (t * t * t - t * t) / 2];
+      const wx = wt(ax); const wy = wt(ay);
+      for (let c = 0; c < 3; c++) {
+        let v = 0;
+        for (let j = 0; j < 4; j++) {
+          const row = cl(y0 - 1 + j, h) * w; let r = 0;
+          for (let i = 0; i < 4; i++) r += wx[i] * data[(row + cl(x0 - 1 + i, w)) * 4 + c];
+          v += wy[j] * r;
+        }
+        out[o + c] = Math.max(0, Math.min(255, Math.round(v)));
+      }
+      continue;
+    }
     const xa = cl(x0, w); const xb = cl(x0 + 1, w); const ya = cl(y0, h); const yb = cl(y0 + 1, h);
     for (let c = 0; c < 3; c++) {
       const p = (xx, yy) => data[(yy * w + xx) * 4 + c];
@@ -383,6 +428,97 @@ export function detectDocument(img) {
   if (!best) return null;
   const k = Math.max(img.width, img.height) / Math.max(g.w, g.h);
   return best[1].map(([x, y]) => [(x + 0.5) * k, (y + 0.5) * k]);
+}
+
+/**
+ * A photographed sheet worth straightening: its corners (as detectDocument) if the sheet lies at an angle, in
+ * perspective, or with a border of the table around it; null for an image that is the sheet itself (a scan, a
+ * screenshot, a photo cropped to the page) or where no sheet is found.
+ */
+export function photoSheet(img) {
+  const q = detectDocument(img);
+  if (!q) return null;
+  const W = img.width; const H = img.height;
+  // Border: at least two corners lie clearly inside the picture.
+  const inside = q.filter(([x, y]) => Math.min(x, W - x) > W * 0.025 && Math.min(y, H - y) > H * 0.025).length;
+  // Angle: an edge leans more than 1.5 degrees (turned sheet), or opposite edges are not parallel (perspective).
+  const ang = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+  const [tl, tr, br, bl] = q;
+  const top = ang(tl, tr); const bottom = ang(bl, br); const left = ang(tl, bl) - 90; const right = ang(tr, br) - 90;
+  const lean = Math.max(Math.abs(top), Math.abs(bottom), Math.abs(left), Math.abs(right));
+  const bend = Math.max(Math.abs(top - bottom), Math.abs(left - right));
+  return inside >= 2 || lean > 1.5 || bend > 1.5 ? q : null;
+}
+
+/**
+ * Evens out uneven light and shadows on a photographed sheet {width, height, data (RGBA)} in place, keeping its colors:
+ * the brightness of the background (the bright end of each block) is described by a smooth curved surface, fitted so
+ * that darker parts of the design (pictures, colored bands, text) do not count, and each pixel is brightened by how
+ * much less light its place got than the best-lit part. A sheet whose background is dark (a poster) or that is lit
+ * evenly stays as it is. Returns true if the picture was changed.
+ */
+export function evenLight(img) {
+  const { width: w, height: h, data } = img;
+  const B = Math.max(12, Math.round(Math.max(w, h) / 24));
+  const bw = Math.ceil(w / B); const bh = Math.ceil(h / B);
+  const blocks = [];
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+    const hist = new Uint32Array(256); let n = 0;
+    for (let y = by * B; y < Math.min(h, (by + 1) * B); y += 2) {
+      for (let x = bx * B; x < Math.min(w, (bx + 1) * B); x += 2) { const i = (y * w + x) * 4; hist[Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])]++; n++; }
+    }
+    if (!n) continue;
+    let acc = 0; let v = 255;
+    for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc >= n * 0.1) { v = i; break; } }
+    // Position of the block's middle, from -1 to 1.
+    blocks.push({ x: (((bx + 0.5) * B) / w) * 2 - 1, y: (((by + 0.5) * B) / h) * 2 - 1, v });
+  }
+  if (blocks.length < 12) return false;
+  const levels = blocks.map((b) => b.v).sort((p, q) => p - q);
+  if (levels[Math.floor(levels.length / 2)] < 150) return false;
+  // Curved surface v = a + b x + c y + d x² + e xy + f y², fitted three times; blocks clearly darker than the surface
+  // (design, not light) are left out of the next fit.
+  const terms = (b) => [1, b.x, b.y, b.x * b.x, b.x * b.y, b.y * b.y];
+  let use = blocks; let coef = null;
+  for (let round = 0; round < 3; round++) {
+    const A = Array.from({ length: 6 }, () => new Float64Array(7));
+    for (const b of use) { const t = terms(b); for (let r = 0; r < 6; r++) { for (let c = 0; c < 6; c++) A[r][c] += t[r] * t[c]; A[r][6] += t[r] * b.v; } }
+    coef = solve6(A);
+    if (!coef) return false;
+    const fit = (b) => terms(b).reduce((s, t, k) => s + t * coef[k], 0);
+    const next = blocks.filter((b) => b.v >= fit(b) * 0.9);
+    if (next.length < 12) break;
+    use = next;
+  }
+  const surface = (x, y) => coef[0] + coef[1] * x + coef[2] * y + coef[3] * x * x + coef[4] * x * y + coef[5] * y * y;
+  const at = blocks.map((b) => surface(b.x, b.y)).sort((p, q) => p - q);
+  const ref = at[Math.floor(at.length * 0.95)];
+  if (!(ref > 0) || at[0] / ref > 0.93) return false;
+  for (let y = 0; y < h; y++) {
+    const ny = ((y + 0.5) / h) * 2 - 1;
+    for (let x = 0; x < w; x++) {
+      const f = ref / Math.max(ref * 0.35, surface(((x + 0.5) / w) * 2 - 1, ny));
+      if (f <= 1) continue;
+      const i = (y * w + x) * 4;
+      data[i] = Math.min(255, data[i] * f); data[i + 1] = Math.min(255, data[i + 1] * f); data[i + 2] = Math.min(255, data[i + 2] * f);
+    }
+  }
+  return true;
+}
+/** Solves the 6 x 6 system A (rows with the right side in column 6) by Gauss elimination; null if it has no solution. */
+function solve6(A) {
+  const n = 6;
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-9) return null;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k <= n; k++) A[r][k] -= f * A[c][k];
+    }
+  }
+  return A.map((row, r) => row[n] / row[r]);
 }
 
 // --- Scanned pages in the PDF ---------------------------------------------------------------------------------

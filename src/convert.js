@@ -1,5 +1,6 @@
 // Export to Office, image and text formats, and PDF creation from other files.
 import { canvasBytes, fileBase, mimeOf, normalizeImage, toBase64 } from './util.js';
+import { imageFileToPdf } from './imagefile.js';
 import { buildBlocks, mapFamily } from './editor.js';
 import { loadForEdit, imagesToPdf } from './pdf/ops.js';
 import { interpret } from './pdf/content.js';
@@ -260,6 +261,7 @@ export async function fileToPdf(path) {
   const ext = name.split('.').pop().toLowerCase();
   const bytes = await window.dp.readFile(path);
   if (ext === 'pdf') return bytes;
+  if (/\.(tiff?|heic|heif)$/i.test(name)) return (await imageFileToPdf(bytes, name, path)).bytes;
   if (mimeOf(name).startsWith('image/')) {
     const im = await normalizeImage(bytes, name);
     return imagesToPdf([im]);
@@ -295,4 +297,4 @@ export async function fileToPdf(path) {
   }
   throw new Error(`The file type .${ext} is not supported.`);
 }
-export const CREATE_FILTERS = [{ name: 'Supported files', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'tif', 'tiff', 'txt', 'md', 'log', 'html', 'htm', 'doc', 'docx', 'rtf', 'odt', 'xls', 'xlsx', 'xlsm', 'ods', 'csv', 'ppt', 'pptx', 'odp'] }];
+export const CREATE_FILTERS = [{ name: 'Supported files', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'tif', 'tiff', 'heic', 'heif', 'txt', 'md', 'log', 'html', 'htm', 'doc', 'docx', 'rtf', 'odt', 'xls', 'xlsx', 'xlsm', 'ods', 'csv', 'ppt', 'pptx', 'odp'] }];

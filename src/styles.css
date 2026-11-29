@@ -153,6 +153,14 @@ h2.sec{font-size:15px;margin:0 0 10px}
 #propbar{position:absolute;top:50px;left:50%;transform:translateX(-50%);z-index:32;display:flex;align-items:center;gap:8px;min-height:38px;max-width:62%;padding:4px 12px;background:var(--panel);border-radius:var(--r-xl);box-shadow:var(--shadow);flex-wrap:wrap}
 #propbar label{display:flex;align-items:center;gap:4px;color:var(--ink2)}
 #propbar select,#propbar input[type=number]{height:26px;border:1px solid var(--line);border-radius:var(--r);background:var(--field);padding:0 4px}
+#propbar .font-matches{display:inline-flex;align-items:center;gap:4px}
+#propbar .font-matches .fm-label{font-size:11px;color:var(--ink2)}
+#propbar .font-sub{font-size:11px;color:var(--ink2);white-space:nowrap}
+#propbar .font-sub b{font-weight:600;color:var(--ink)}
+#propbar .font-match{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:6px;padding:2px 8px;cursor:pointer;white-space:nowrap;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+#propbar .font-match:hover{border-color:var(--accent)}
+#propbar .font-match.active{border-color:var(--accent);background:var(--accent-l);color:var(--accent-dd)}
+.edit .font-preview{position:absolute;z-index:5;pointer-events:none;padding:0;margin:0;box-shadow:0 0 0 1px var(--accent);transform-origin:0 0}
 #propbar .ocr-tag{font-size:11px;font-weight:600;color:var(--accent-dd);background:var(--accent-l);border-radius:10px;padding:3px 9px;white-space:nowrap}
 /* Font picker like in Word */
 .fontpick{position:relative;display:flex;align-items:center;height:26px;border:1px solid var(--line);border-radius:var(--r);background:var(--field)}
@@ -252,6 +260,10 @@ body.form-hl .annotationLayer .textWidgetAnnotation input,body.form-hl .annotati
 .eb.sel{border:1.5px solid var(--accent)}
 .eb.img{border-style:dashed}
 .eb-frame{position:absolute;z-index:18;border:1.5px dashed var(--accent);cursor:move;box-sizing:border-box;border-radius:2px;background:rgb(14 124 134 / .06)}
+/* Guide lines: the free space around the selected text, and an input field that runs beyond it. */
+.edit .eb-free{position:absolute;z-index:4;pointer-events:none;box-sizing:border-box;border:1px dashed rgb(14 124 134 / .7);background:rgb(14 124 134 / .035)}
+.edit .eb-free.over{border-color:var(--warn);background:rgb(178 106 0 / .05)}
+.eb-frame.over{border-color:var(--warn);background:rgb(178 106 0 / .08)}
 .eb-input{position:absolute;background:#fff;border:0;outline:0;resize:none;padding:0;margin:0;overflow:hidden;white-space:pre;box-sizing:content-box;cursor:text}
 /* Input field of a block with columns or mixed fonts: each line on its baseline, each part in its own font. */
 .eb-rich{overflow:visible;user-select:text;-webkit-user-select:text;font-variant-ligatures:none}
@@ -336,6 +348,17 @@ body.pdf-editing .textLayer,body.pdf-editing .annotationLayer{pointer-events:non
 #detectbar{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:36;display:flex;align-items:center;gap:8px;max-width:calc(100% - 28px);background:var(--panel);padding:7px 8px 7px 14px;border-radius:var(--r-xl);box-shadow:var(--shadow2)}
 #detectbar .txt{color:var(--ink2);font-size:12px;line-height:1.35}
 #detectbar .btn{height:28px;padding:0 12px;border-radius:14px;font-size:12px;white-space:nowrap}
+/* "Show original": the page as it was opened lies over the page (editing pauses); frames mark the changed spots. */
+.pv-page .orig-view{position:absolute;inset:0;z-index:25}
+.pv-page .orig-view.ready{background:var(--paper)}
+.pv-page .orig-view.ready.resized{background:repeating-linear-gradient(45deg,var(--paper) 0 8px,rgb(127 127 127 / .14) 8px 16px)}
+.pv-page .orig-view canvas{position:absolute;left:0;top:0;display:block}
+.pv-page .orig-new{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#5f6368;font-size:15px}
+.pv-page .orig-frames{position:absolute;inset:0;z-index:26;pointer-events:none}
+.orig-frame{position:absolute;box-sizing:border-box;border:2px solid rgb(226 135 0 / .9);border-radius:3px;box-shadow:0 0 0 1px rgb(255 255 255 / .75)}
+#orig-pill{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:34;display:flex;align-items:center;gap:10px;max-width:calc(100% - 28px);background:var(--panel);padding:6px 8px 6px 14px;border-radius:var(--r-xl);box-shadow:var(--shadow2);color:var(--ink2);font-size:12px}
+#orig-pill .btn{height:28px;padding:0 12px;border-radius:14px;font-size:12px;white-space:nowrap}
+.btn.toggle[aria-pressed="true"],.ib.toggle[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .fd-layer{position:absolute;inset:0;z-index:7;pointer-events:none}
 .fd-box{position:absolute;box-sizing:border-box;border:1.5px solid var(--accent);background:rgb(14 124 134 / .18);border-radius:2px;pointer-events:auto;cursor:pointer}
 .fd-box.signature{border-color:var(--ok);background:rgb(46 125 50 / .16)}
@@ -380,7 +403,7 @@ body.presenting .scrim{background:var(--scrim)}
 .prog i{display:block;height:100%;background:var(--accent);width:0;transition:width .15s}
 #toasts{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
 .toast{background:var(--toast);color:#fff;padding:8px 16px;border-radius:18px;box-shadow:var(--shadow2);max-width:640px}
-.toast.err{background:var(--danger)} .toast.ok{background:var(--accent-d)}
+.toast.err{background:var(--danger)} .toast.ok{background:var(--accent-d)} .toast.warn{background:#8a5300}
 .ctx{position:fixed;z-index:150;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r-lg);box-shadow:var(--shadow2);padding:4px;min-width:190px}
 .ctx button{display:flex;gap:8px;width:100%;padding:6px 12px;border:0;background:none;border-radius:var(--r);text-align:left}
 .ctx button:hover{background:var(--accent-l)}
@@ -446,6 +469,11 @@ body.presenting #viewer{background:#000;padding:0}
 .pref-chk{display:flex;align-items:flex-start;gap:8px}
 .pref-chk input{margin-top:3px}
 .pref-help{margin:5px 0 0 0;color:var(--grey);font-size:12px;line-height:1.4;max-width:520px}
+.ai-pack .ai-what{margin:0 0 6px;line-height:1.45;max-width:520px}
+.ai-status{margin-top:12px;font-weight:600}
+.ai-bar{height:6px;border-radius:3px;background:var(--line2);overflow:hidden;margin:8px 0 0;max-width:520px}
+.ai-bar>div{height:100%;width:0;background:var(--accent);transition:width .12s}
+.ai-buttons{display:flex;gap:8px;margin-top:10px}
 .pref-row.locked .pref-chk{color:var(--ink2);cursor:not-allowed}
 .pref-lock{margin-left:8px;padding:1px 8px;border-radius:9px;background:var(--bad-bg);color:var(--danger);font-size:11px;font-weight:700;white-space:nowrap}
 
@@ -503,6 +531,7 @@ h2.sec{animation:fade-in .5s .1s both}
 .pq-stage{position:relative;margin:8px auto;touch-action:none}.pq-stage canvas{display:block}
 .pq-svg{position:absolute;inset:0;pointer-events:none}.pq-svg polygon{fill:rgb(14 124 134 / .12);stroke:var(--accent);stroke-width:2}
 .pq-handle{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--accent);border:2px solid #fff;box-shadow:0 0 0 1px var(--accent);cursor:grab}
+.pq-opt{display:flex;align-items:center;gap:8px;margin-top:6px}
 /* Action wizard */
 .aw-steps{display:flex;flex-direction:column;gap:4px;margin:6px 0}.aw-step{display:grid;grid-template-columns:24px minmax(150px,auto) 1fr auto auto auto;gap:6px;align-items:center;padding:4px 6px;border:1px solid var(--line);border-radius:6px}
 .aw-step .n{color:var(--ink2)}.aw-step input{width:100%;box-sizing:border-box}.aw-desc{color:var(--ink2);margin:4px 0 8px}.aw-title{font-weight:600;margin-top:6px}

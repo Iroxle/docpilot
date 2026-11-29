@@ -1,0 +1,1092 @@
+{
+ "date": "2026-11-27T09:17:18.409Z",
+ "platform": "win32",
+ "total": {
+  "n": 43,
+  "read": 0.8604186318767231,
+  "font": 0.27906976744186046,
+  "fontTop3": 0.27906976744186046,
+  "style": 0.6976744186046512,
+  "size": 0.035714285714285365,
+  "sizeWithin5": 0.5813953488372093,
+  "color": 23.050794433718558,
+  "editDiff": 21.135428522240577,
+  "edited": 0.9069767441860465,
+  "seconds": 3.018153846153846
+ },
+ "byKind": {
+  "flyer": {
+   "n": 10,
+   "read": 0.8150424137266242,
+   "font": 0.1,
+   "fontTop3": 0.1,
+   "style": 0.5,
+   "size": 0.03338632750397452,
+   "sizeWithin5": 0.5,
+   "color": 12.725429356010517,
+   "editDiff": 25.491872319806347,
+   "edited": 0.8,
+   "seconds": 3.029
+  },
+  "newspaper": {
+   "n": 7,
+   "read": 0.6370776345352616,
+   "font": 0.42857142857142855,
+   "fontTop3": 0.42857142857142855,
+   "style": 0.7142857142857143,
+   "size": 0.04944029850746268,
+   "sizeWithin5": 0.5714285714285714,
+   "color": 18.628195817716996,
+   "editDiff": 19.959788383569173,
+   "edited": 0.8571428571428571,
+   "seconds": 4.2375
+  },
+  "screenshot": {
+   "n": 9,
+   "read": 1,
+   "font": 0.5555555555555556,
+   "fontTop3": 0.5555555555555556,
+   "style": 0.8888888888888888,
+   "size": 0.03474903474903457,
+   "sizeWithin5": 0.6666666666666666,
+   "color": 25.563943190842874,
+   "editDiff": 22.80884048440747,
+   "edited": 1,
+   "seconds": 1.8019999999999998
+  },
+  "print": {
+   "n": 6,
+   "read": 0.9934152940240312,
+   "font": 0,
+   "fontTop3": 0,
+   "style": 0.8333333333333334,
+   "size": 0.035714285714285365,
+   "sizeWithin5": 0.6666666666666666,
+   "color": 16.735855504466045,
+   "editDiff": 21.128604895096984,
+   "edited": 1,
+   "seconds": 3.8920000000000003
+  },
+  "photo": {
+   "n": 11,
+   "read": 0.8570492570492572,
+   "font": 0.2727272727272727,
+   "fontTop3": 0.2727272727272727,
+   "style": 0.6363636363636364,
+   "size": 0.022727272727272707,
+   "sizeWithin5": 0.5454545454545454,
+   "color": 48.42305268446303,
+   "editDiff": 16.853680977726786,
+   "edited": 0.9090909090909091,
+   "seconds": 2.828
+  }
+ },
+ "results": [
+  {
+   "id": "flyer-bakery",
+   "kind": "flyer",
+   "seconds": 3.345,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Century Gothic",
+     "px": 76,
+     "bold": true,
+     "italic": false,
+     "read": 0.9523809523809523,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": 0.10602593440122066,
+     "colorErr": 4.0379569944931175,
+     "edited": true,
+     "editDiff": 28.886078511367884
+    },
+    {
+     "run": 1,
+     "font": "Candara",
+     "px": 40,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.015625,
+     "colorErr": 14.948643036065608,
+     "edited": true,
+     "editDiff": 13.877829038836957
+    },
+    {
+     "run": 2,
+     "font": "Candara",
+     "px": 40,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": 0.015625,
+     "colorErr": 9.204207559025148,
+     "edited": true,
+     "editDiff": 24.66238471673332
+    },
+    {
+     "run": 3,
+     "font": "Century Gothic",
+     "px": 34,
+     "bold": true,
+     "italic": false,
+     "read": 0.25,
+     "blocks": 2,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": 0.19485294117647056,
+     "colorErr": 17.61022455413245,
+     "edited": false,
+     "editDiff": null
+    }
+   ]
+  },
+  {
+   "id": "flyer-concert",
+   "kind": "flyer",
+   "seconds": 2.334,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Bahnschrift",
+     "px": 84,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.031187122736418438,
+     "colorErr": 6.312584656419571,
+     "edited": true,
+     "editDiff": 43.82193453622155
+    },
+    {
+     "run": 1,
+     "font": "Segoe UI Semibold",
+     "px": 38,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.031294452347083945,
+     "colorErr": 12.725429356010517,
+     "edited": true,
+     "editDiff": 26.6035232680185
+    },
+    {
+     "run": 2,
+     "font": "Segoe UI",
+     "px": 34,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 2,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.03338632750397452,
+     "colorErr": 18.91960644277547,
+     "edited": true,
+     "editDiff": 4.835275153696286
+    }
+   ]
+  },
+  {
+   "id": "newspaper-serif",
+   "kind": "newspaper",
+   "seconds": 4.396,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Georgia",
+     "px": 64,
+     "bold": true,
+     "italic": false,
+     "read": 0.25,
+     "blocks": 2,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": 0.04944029850746268,
+     "colorErr": 15.26710931818717,
+     "edited": false,
+     "editDiff": null
+    },
+    {
+     "run": 1,
+     "font": "Times New Roman",
+     "px": 36,
+     "bold": false,
+     "italic": false,
+     "read": 0.7,
+     "blocks": 2,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.007936507936507908,
+     "colorErr": 18.628195817716996,
+     "edited": true,
+     "editDiff": 15.782637623555368
+    },
+    {
+     "run": 2,
+     "font": "Times New Roman",
+     "px": 36,
+     "bold": false,
+     "italic": false,
+     "read": 0.3513513513513513,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.007936507936507908,
+     "colorErr": 20.91574825500663,
+     "edited": true,
+     "editDiff": 18.419104812234885
+    },
+    {
+     "run": 3,
+     "font": "Times New Roman",
+     "px": 30,
+     "bold": false,
+     "italic": true,
+     "read": 1,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": false,
+     "sizeErr": -0.004975124378109541,
+     "colorErr": 29.781708474151028,
+     "edited": true,
+     "editDiff": 25.99573720061517
+    }
+   ]
+  },
+  {
+   "id": "newspaper-modern",
+   "kind": "newspaper",
+   "seconds": 4.079,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Franklin Gothic Medium",
+     "px": 60,
+     "bold": false,
+     "italic": false,
+     "read": 0.16666666666666663,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.13429679400227346,
+     "colorErr": 5.3716141199304746,
+     "edited": true,
+     "editDiff": 16.634854849510916
+    },
+    {
+     "run": 1,
+     "font": "Constantia",
+     "px": 34,
+     "bold": false,
+     "italic": false,
+     "read": 0.9915254237288136,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.08088132538332982,
+     "colorErr": 20.96991758072733,
+     "edited": true,
+     "editDiff": 20.662956613113785
+    },
+    {
+     "run": 2,
+     "font": "Corbel",
+     "px": 34,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.08088132538332982,
+     "colorErr": 12.503951135278873,
+     "edited": true,
+     "editDiff": 22.26343920238491
+    }
+   ]
+  },
+  {
+   "id": "screenshot-light",
+   "kind": "screenshot",
+   "seconds": 1.808,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Segoe UI",
+     "px": 20,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.04054054054054057,
+     "colorErr": 17.759872934234515,
+     "edited": true,
+     "editDiff": 32.61305792972459
+    },
+    {
+     "run": 1,
+     "font": "Segoe UI",
+     "px": 15,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 2,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.009009009009009028,
+     "colorErr": 45.005443525398945,
+     "edited": true,
+     "editDiff": 8.505653139511406
+    },
+    {
+     "run": 2,
+     "font": "Consolas",
+     "px": 14,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.03474903474903457,
+     "colorErr": 28.665351038244236,
+     "edited": true,
+     "editDiff": 26.265047233468238
+    }
+   ]
+  },
+  {
+   "id": "screenshot-dark",
+   "kind": "screenshot",
+   "seconds": 1.797,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Calibri",
+     "px": 20,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.02941176470588225,
+     "colorErr": 25.563943190842874,
+     "edited": true,
+     "editDiff": 41.776624627780784
+    },
+    {
+     "run": 1,
+     "font": "Calibri",
+     "px": 16,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 2,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.0234375,
+     "colorErr": 23.050794433718558,
+     "edited": true,
+     "editDiff": 11.16276984619625
+    },
+    {
+     "run": 2,
+     "font": "Verdana",
+     "px": 12,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Calibri",
+     "top3": [
+      "Calibri"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.30208333333333326,
+     "colorErr": 23.793244252477887,
+     "edited": true,
+     "editDiff": 17.906746031746042
+    }
+   ]
+  },
+  {
+   "id": "letter-garamond",
+   "kind": "print",
+   "seconds": 4.415,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Garamond",
+     "px": 58,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.011156186612576113,
+     "colorErr": 9.67718420540913,
+     "edited": true,
+     "editDiff": 18.56393003132071
+    },
+    {
+     "run": 1,
+     "font": "Garamond",
+     "px": 40,
+     "bold": false,
+     "italic": false,
+     "read": 0.9745762711864406,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.035714285714285365,
+     "colorErr": 24.661341848499053,
+     "edited": true,
+     "editDiff": 15.220995593664124
+    },
+    {
+     "run": 2,
+     "font": "Garamond",
+     "px": 40,
+     "bold": false,
+     "italic": true,
+     "read": 1,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": false,
+     "sizeErr": -0.035714285714285365,
+     "colorErr": 33.73634970847251,
+     "edited": true,
+     "editDiff": 28.60552977219631
+    }
+   ]
+  },
+  {
+   "id": "poster-slab",
+   "kind": "flyer",
+   "seconds": 3.408,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Rockwell",
+     "px": 110,
+     "bold": true,
+     "italic": false,
+     "read": 0,
+     "blocks": 0,
+     "found": null,
+     "top3": [],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": false,
+     "sizeErr": null,
+     "colorErr": null,
+     "edited": false,
+     "editDiff": null
+    },
+    {
+     "run": 1,
+     "font": "Tw Cen MT",
+     "px": 46,
+     "bold": false,
+     "italic": false,
+     "read": 0.9736842105263158,
+     "blocks": 1,
+     "found": "Trebuchet MS",
+     "top3": [
+      "Trebuchet MS"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.08930669800235014,
+     "colorErr": 12.619552705318778,
+     "edited": true,
+     "editDiff": 27.768784444212923
+    },
+    {
+     "run": 2,
+     "font": "Tw Cen MT",
+     "px": 40,
+     "bold": false,
+     "italic": true,
+     "read": 0.9743589743589743,
+     "blocks": 1,
+     "found": "Trebuchet MS",
+     "top3": [
+      "Trebuchet MS"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": false,
+     "sizeErr": -0.1216216216216216,
+     "colorErr": 13.182030832965728,
+     "edited": true,
+     "editDiff": 33.479168889363386
+    }
+   ]
+  },
+  {
+   "id": "menu-palatino",
+   "kind": "print",
+   "seconds": 3.369,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Palatino Linotype",
+     "px": 64,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Cambria",
+     "top3": [
+      "Cambria"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.07927389705882337,
+     "colorErr": 6.825593645469811,
+     "edited": true,
+     "editDiff": 24.860469745222893
+    },
+    {
+     "run": 1,
+     "font": "Palatino Linotype",
+     "px": 40,
+     "bold": false,
+     "italic": false,
+     "read": 0.9859154929577465,
+     "blocks": 3,
+     "found": "Cambria",
+     "top3": [
+      "Cambria"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.022727272727272707,
+     "colorErr": 16.735855504466045,
+     "edited": true,
+     "editDiff": 6.339473143006805
+    },
+    {
+     "run": 2,
+     "font": "Book Antiqua",
+     "px": 44,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Cambria",
+     "top3": [
+      "Cambria"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.06951871657754016,
+     "colorErr": 11.833352995171678,
+     "edited": true,
+     "editDiff": 33.181231085171056
+    }
+   ]
+  },
+  {
+   "id": "screenshot-web",
+   "kind": "screenshot",
+   "seconds": 1.801,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Arial",
+     "px": 22,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Tahoma",
+     "top3": [
+      "Tahoma"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": -0.07894736842105277,
+     "colorErr": 14.997340070984695,
+     "edited": true,
+     "editDiff": 31.983006535947826
+    },
+    {
+     "run": 1,
+     "font": "Tahoma",
+     "px": 15,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 2,
+     "found": "Tahoma",
+     "top3": [
+      "Tahoma"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.052631578947368585,
+     "colorErr": 44.55006642033483,
+     "edited": true,
+     "editDiff": 9.846277905101447
+    },
+    {
+     "run": 2,
+     "font": "Trebuchet MS",
+     "px": 15,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Tahoma",
+     "top3": [
+      "Tahoma"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.022222222222222254,
+     "colorErr": 41.25252493034729,
+     "edited": true,
+     "editDiff": 25.22038111019059
+    }
+   ]
+  },
+  {
+   "id": "photo-flyer",
+   "kind": "photo",
+   "seconds": 2.605,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Century Gothic",
+     "px": 76,
+     "bold": true,
+     "italic": false,
+     "read": 0.47619047619047616,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": 0.013513513513513598,
+     "colorErr": 32.34342177643882,
+     "edited": false,
+     "editDiff": null
+    },
+    {
+     "run": 1,
+     "font": "Candara",
+     "px": 40,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.05405405405405406,
+     "colorErr": 54.62845779124301,
+     "edited": true,
+     "editDiff": 14.172734317357238
+    },
+    {
+     "run": 2,
+     "font": "Candara",
+     "px": 40,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": -0.05405405405405406,
+     "colorErr": 41.171153715754656,
+     "edited": true,
+     "editDiff": 19.167389968325487
+    },
+    {
+     "run": 3,
+     "font": "Century Gothic",
+     "px": 34,
+     "bold": true,
+     "italic": false,
+     "read": 0.9,
+     "blocks": 1,
+     "found": "Segoe UI",
+     "top3": [
+      "Segoe UI"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": false,
+     "italicOk": true,
+     "sizeErr": -0.006359300476947549,
+     "colorErr": 34.823538115103766,
+     "edited": true,
+     "editDiff": 21.804876207728775
+    }
+   ]
+  },
+  {
+   "id": "photo-newspaper",
+   "kind": "photo",
+   "seconds": 3.763,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Georgia",
+     "px": 64,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.09145220588235281,
+     "colorErr": 48.42305268446303,
+     "edited": true,
+     "editDiff": 20.48246131977498
+    },
+    {
+     "run": 1,
+     "font": "Times New Roman",
+     "px": 36,
+     "bold": false,
+     "italic": false,
+     "read": 0.7,
+     "blocks": 2,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.007936507936507908,
+     "colorErr": 82.00166663880634,
+     "edited": true,
+     "editDiff": 12.787546412809135
+    },
+    {
+     "run": 2,
+     "font": "Times New Roman",
+     "px": 36,
+     "bold": false,
+     "italic": false,
+     "read": 0.3513513513513513,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": -0.007936507936507908,
+     "colorErr": 72.15008998988087,
+     "edited": true,
+     "editDiff": 14.078512738098096
+    },
+    {
+     "run": 3,
+     "font": "Times New Roman",
+     "px": 30,
+     "bold": false,
+     "italic": true,
+     "read": 1,
+     "blocks": 1,
+     "found": "Times New Roman",
+     "top3": [
+      "Times New Roman"
+     ],
+     "fontOk": true,
+     "fontTop3": true,
+     "boldOk": true,
+     "italicOk": false,
+     "sizeErr": 2.220446049250313e-16,
+     "colorErr": 84.82078193293326,
+     "edited": true,
+     "editDiff": 16.64258488113321
+    }
+   ]
+  },
+  {
+   "id": "photo-menu",
+   "kind": "photo",
+   "seconds": 2.116,
+   "fontSeconds": 0,
+   "runs": [
+    {
+     "run": 0,
+     "font": "Palatino Linotype",
+     "px": 64,
+     "bold": true,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Cambria",
+     "top3": [
+      "Cambria"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.07927389705882337,
+     "colorErr": 35.69913612224183,
+     "edited": true,
+     "editDiff": 19.625347962568362
+    },
+    {
+     "run": 1,
+     "font": "Palatino Linotype",
+     "px": 40,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 3,
+     "found": "Cambria",
+     "top3": [
+      "Cambria"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.022727272727272707,
+     "colorErr": 58.05182423160028,
+     "edited": true,
+     "editDiff": 5.92601786183362
+    },
+    {
+     "run": 2,
+     "font": "Book Antiqua",
+     "px": 44,
+     "bold": false,
+     "italic": false,
+     "read": 1,
+     "blocks": 1,
+     "found": "Cambria",
+     "top3": [
+      "Cambria"
+     ],
+     "fontOk": false,
+     "fontTop3": false,
+     "boldOk": true,
+     "italicOk": true,
+     "sizeErr": 0.06951871657754016,
+     "colorErr": 48.3571722011156,
+     "edited": true,
+     "editDiff": 23.849338107638943
+    }
+   ]
+  }
+ ],
+ "skipped": []
+}

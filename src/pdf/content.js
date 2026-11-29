@@ -219,7 +219,9 @@ function editIdOf(props) {
   return null;
 }
 /**
- * Details about a recognized paragraph (text recognition): /Ocr 1 /Font (Segoe UI) /Bold 1 /Tz 98.5.
+ * Details about a recognized paragraph (text recognition): /Ocr 1 /Font (Segoe UI) /Bold 1 /Italic 1 /Tz 98.5
+ * /Alt (Segoe UI|b;Calibri|b;Tahoma) (the fonts that fit best, with bold and italic), /Approx 1 (none of them fit
+ * exactly: the original font was probably not installed).
  * This tells the editor which font the paragraph has in the image.
  */
 function markPropsOf(props) {
@@ -234,7 +236,9 @@ function markPropsOf(props) {
   return o;
 }
 function ocrPropsOf(o) {
-  return o.Ocr ? { font: o.Font || null, bold: !!o.Bold, tz: o.Tz > 0 ? o.Tz : 100 } : null;
+  if (!o.Ocr) return null;
+  const fonts = typeof o.Alt === 'string' ? o.Alt.split(';').filter(Boolean).map((x) => { const [family, st = ''] = x.split('|'); return { family, bold: st.includes('b'), italic: st.includes('i') }; }) : null;
+  return { font: o.Font || null, bold: !!o.Bold, italic: !!o.Italic, tz: o.Tz > 0 ? o.Tz : 100, fonts, approx: !!o.Approx };
 }
 
 /**

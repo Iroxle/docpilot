@@ -203,6 +203,7 @@ export class Viewer {
     this.app.overlay.renderPage(n.i);
     this.app.editor?.renderPage(n.i);
     this.app.fieldDetect?.paintPage(n.i);
+    this.app.original?.paintPage(n.i);
 
     try {
       const content = await doc.pageText(n.i);

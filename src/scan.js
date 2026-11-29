@@ -4,8 +4,11 @@ import { pdfjs, RENDER_OPTS } from './document.js';
 import { interpret, inv, apply, growImageInPage, subtractRect, imageRole } from './pdf/content.js';
 import { loadForEdit } from './pdf/ops.js';
 import { eraseText, classify } from './pdf/inpaint.js';
-import { normalizeForOcr, removeRules, grayToRgba, findBullet, isPlusMinus, stopKind, strokeWidth, isMarker, groupParagraphs, inkBox, hasDot, hasUmlaut } from './pdf/ocrlayout.js';
+import { detectEffects, colorsIn, distinctColors } from './pdf/effects.js';
+import { aiReady, readLines, fillWithAi } from './ai.js';
+import { normalizeForOcr, removeRules, grayToRgba, findBullet, isPlusMinus, stopKind, strokeWidth, isMarker, groupParagraphs, inkBox, hasDot, hasUmlaut, splitAtGutters, trimSolid, largeUnread, headingMask, colorMasks, fitWordsToInk, edgeBackground } from './pdf/ocrlayout.js';
 import { familyInfo, cssFamily, cssFamilyReady } from './fonts.js';
+import { matchFonts } from './fontmatch.js';
 import { skewAngle, rotateGray, rotatePoint, usableSkew } from './pdf/deskew.js';
 import { canvasBytes } from './util.js';
 
@@ -104,30 +107,253 @@ export async function recognize(app, pages, { lang = 'deu+eng', dpi = 'auto', pr
       // Page with text: only read it if there is an image on it (e.g. a pasted screenshot). Skip empty pages.
       if (info.hasText ? !info.images.length : (!info.images.length && info.paths < 5)) continue;
       const res = dpi === 'auto' || !dpi ? ocrDpi(info.dpi) : dpi;
+      const T = [performance.now()];
       const { canvas, viewport } = await app.viewer.renderToCanvas(p, res, { noAnnots: true });
+      T.push(performance.now());
       // Dark text on a white background for text recognition, also for dark-mode screenshots.
       const ctx = canvas.getContext('2d');
-      let G = normalizeForOcr(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let G = normalizeForOcr(pixels);
+      // The same without amplification, for comparing fonts: amplified strokes look bolder than they are.
+      T.push(performance.now());
+      // For comparing fonts on a straightened page: the same without amplification (amplified strokes look bolder).
+      let L = null;
+      T.push(performance.now());
       // Skewed page: straighten it for reading. The words are then mapped back to their position in the skewed
       // image, so the recognized text lies exactly over the image (search, copy, edit).
       const skew = usableSkew(skewAngle(G));
       let vp = viewport;
       if (skew) {
         const cx = (G.width - 1) / 2; const cy = (G.height - 1) / 2;
+        L = rotateGray(normalizeForOcr(pixels, 24, 1, 1, 1), -skew);
         G = rotateGray(G, -skew);
         vp = { scale: viewport.scale, skewed: true, convertToPdfPoint: (x, y) => viewport.convertToPdfPoint(...rotatePoint(x, y, skew, cx, cy)) };
       }
       // Table lines and separators disturb the recognition of the lines next to them: remove them first.
       removeRules(G, { minLen: Math.round(res * 0.2), minLenV: Math.round(res * 0.6), maxThick: Math.max(3, Math.round(res * 0.03)), gap: Math.round(res * 0.045) });
       ctx.putImageData(new ImageData(grayToRgba(G), G.width, G.height), 0, 0);
+      // Only used by the measurements (tests/ocr-bench.js with DP_BENCH_DEBUG): the picture that is read.
+      if (globalThis.__ocrPictures) globalThis.__ocrPictures.push(canvas.toDataURL('image/png'));
+      T.push(performance.now());
       const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false });
+      // Very large headings are missed on the picture enlarged for small text: read them again, made smaller (from the
+      // page's own pixels, unless the page was straightened for reading).
+      await readLarge(worker, data, G, skew ? null : pixels);
+      T.push(performance.now());
+      // Only used by the measurements (tests/ocr-bench.js with DP_BENCH_DEBUG): what was read, line by line.
+      if (globalThis.__ocrRaw) for (const b of data.blocks || []) for (const pa of b.paragraphs) for (const l of pa.lines) globalThis.__ocrRaw.push({ text: l.text.trim(), conf: Math.round(l.confidence), box: [l.bbox.x0, l.bbox.y0, l.bbox.x1, l.bbox.y1], words: l.words.map((w) => `${w.text}:${Math.round(w.confidence)}`).join(' ') });
       canvas.width = 0;
-      const { words, pars } = await layoutPage(data, vp, G);
+      // How much the image was enlarged for reading (screenshots: about 2), for comparing fonts.
+      const { words, pars } = await layoutPage(data, vp, G, L || G, { scale: info.dpi ? res / info.dpi : 1, pixels: L ? null : pixels, lightText: (box) => lightText(pixels, box) });
+      T.push(performance.now());
+      // For the measurements of the test collection: time of each part (render, normalize, normalize without
+      // amplification, rules, reading, layout with fonts), in ms.
+      if (globalThis.__ocrTimes) globalThis.__ocrTimes.push(T.slice(1).map((t, i) => Math.round(t - T[i])));
       const keep = words.filter((w) => isNew(info, [w.x + w.width / 2, w.y + w.height * 0.3]));
       if (keep.length) result.push({ page: p, words: keep, pars, skew });
     }
   } finally { await worker.terminate(); }
   return result;
+}
+
+/** Height in pixels that a very large heading is made smaller to for reading it again (see readLarge). */
+const LARGE_READ_PX = 72;
+/**
+ * Second reading for very large headings (posters, flyers) and for text with an outline or a shadow: text recognition
+ * misses them on the picture that is enlarged for small text, or reads them as nonsense. Large dark areas of G that no
+ * reliably read word covers are cut out, made smaller (to about LARGE_READ_PX high) and read again; reliably read words
+ * replace what the first reading made of that area. The smaller picture is prepared again from the page's own pixels
+ * (same size as G): thick light letters on a dark background come out as a checkerboard in G, where parts of the
+ * strokes look like background. Text with an outline or a shadow comes out as blobs in G (letters and effect together):
+ * such areas (also of normal heading size) are read once per color of their ink (see colorMasks), and the reading
+ * with the most reliable letters wins. So are lines of larger text that the first reading read less reliably (an
+ * effect can also make it read a wrong word with good confidence, "SAUE"): the line is read again as a whole and the new
+ * reading replaces the first one if its reliable letters clearly outweigh those of the first.
+ * data: the result of the first reading, completed in place (coordinates of G). Returns the number of words added.
+ */
+async function readLarge(worker, data, G, pixels = null) {
+  const lines = [];
+  for (const b of data.blocks || []) for (const pa of b.paragraphs) for (const l of pa.lines) lines.push(l);
+  const letters = (t) => (t.match(/[\p{L}\p{N}]/gu) || []).length;
+  const box = (bb) => [bb.x0, bb.y0, bb.x1, bb.y1];
+  const overlap = (p, q) => Math.max(0, Math.min(p[2], q[2]) - Math.max(p[0], q[0])) * Math.max(0, Math.min(p[3], q[3]) - Math.max(p[1], q[1]));
+  const area = (p) => Math.max(1, (p[2] - p[0]) * (p[3] - p[1]));
+  const sure = lines.flatMap((l) => l.words).filter((w) => w.confidence >= 60 && letters(w.text) >= 2).map((w) => box(w.bbox));
+  const hs = sure.map((b) => b[3] - b[1]);
+  const minH = Math.max(80, (hs.length ? median(hs) : 40) * 1.6);
+  const own = pixels && pixels.width === G.width && pixels.height === G.height;
+  const large = largeUnread(G, sure, minH).slice(0, 6);
+  // Smaller unread areas (from about the height of the words read) only for text with several colors (see below).
+  const minMid = Math.max(24, (hs.length ? median(hs) : 30) * 0.8);
+  const mid = own ? largeUnread(G, sure, minMid).filter((a) => a[3] - a[1] < minH && !large.some((b) => overlap(a, b) > 0)).slice(0, 4) : [];
+  const regions = [...large.map((a) => ({ a, big: true })), ...mid.map((a) => ({ a }))];
+  // Lines of larger text, read less than very reliably: read again as a whole (only if their ink has several colors, see
+  // colorMasks), together with an unread area on the same row (e.g. the rest of the heading).
+  if (own) {
+    const row = (p, q) => Math.min(p[3], q[3]) - Math.max(p[1], q[1]) > 0.5 * Math.min(p[3] - p[1], q[3] - q[1]) && Math.max(p[0], q[0]) - Math.min(p[2], q[2]) < Math.max(p[3] - p[1], q[3] - q[1]);
+    // Larger than the smaller lines of the page (headings, where effects are: 1.3 times the lower quartile of the line
+    // heights, so that a page of few lines still has a measure), or read clearly unreliably. (The least reliable first, at
+    // most six: each costs a look at its colors, and a reading per color if it has clearly different ones.)
+    const texts = lines.filter((l) => l.words.some((w) => w.text.trim()));
+    const heights = texts.map((l) => l.bbox.y1 - l.bbox.y0).sort((p, q) => p - q);
+    const hLine = (heights[Math.floor(heights.length * 0.25)] || 0) * 1.3;
+    // (At least 40 pixels high in G, not measured against the words read: with few words, a word box that includes the
+    // shadow made "Eintritt frei" too small to be looked at.)
+    const weak = texts.filter((l) => { const lh = l.bbox.y1 - l.bbox.y0; return lh >= 40 && l.confidence < 92 && (lh >= hLine || l.confidence < 75); })
+      .sort((p, q) => p.confidence - q.confidence).slice(0, 6);
+    for (const l of weak) {
+      const b = box(l.bbox);
+      const r = regions.find((g) => row(g.a, b));
+      if (r) { r.a = [Math.min(r.a[0], b[0]), Math.min(r.a[1], b[1]), Math.max(r.a[2], b[2]), Math.max(r.a[3], b[3])]; r.line = true; r.conf = Math.min(r.conf ?? 100, l.confidence); } else regions.push({ a: b, line: true, conf: l.confidence });
+    }
+  }
+  if (globalThis.__ocrRaw) globalThis.__ocrRaw.push({ text: 'large areas', conf: 0, box: [], words: `minH ${Math.round(minH)}: ${large.map((a) => `[${a}]`).join(' ')}; mid ${Math.round(minMid)}: ${mid.map((a) => `[${a}]`).join(' ')}; lines: ${regions.filter((r) => r.line).map((r) => `[${r.a.map(Math.round)}]`).join(' ')}` });
+  let added = 0;
+  // With the AI package, its reading is one more try for an unread area or a line read unreliably (below 75), also
+  // where colors cannot help (a photo behind the text).
+  const ai = own && await aiReady();
+  for (const { a, big, line, conf: lineConf } of regions.slice(0, 8)) {
+    const h = a[3] - a[1]; const m = Math.round(h * 0.25);
+    const x0 = Math.max(0, a[0] - m); const y0 = Math.max(0, a[1] - m);
+    const x1 = Math.min(G.width, a[2] + m); const y1 = Math.min(G.height, a[3] + m);
+    // Not a large heading: read again only if its text has clearly different colors (a quick look at the page first), or
+    // with the AI package if the area was not read or the line clearly unreliably.
+    const distinct = !big && own && distinctColors(colorsIn(pixels, [x0, y0, x1, y1]));
+    const tryAi = ai && (big || !line || (lineConf ?? 100) < 75);
+    if (!big && !distinct && !tryAi) continue;
+    const s = big ? Math.min(0.7, Math.max(0.15, LARGE_READ_PX / h)) : Math.min(1, LARGE_READ_PX / h);
+    const cut = document.createElement('canvas'); cut.width = x1 - x0; cut.height = y1 - y0;
+    const px = new Uint8ClampedArray(cut.width * cut.height * 4);
+    for (let y = 0; y < cut.height; y++) {
+      for (let x = 0; x < cut.width; x++) {
+        const p = (y * cut.width + x) * 4; const q = (y0 + y) * G.width + x0 + x;
+        if (own) { px[p] = pixels.data[q * 4]; px[p + 1] = pixels.data[q * 4 + 1]; px[p + 2] = pixels.data[q * 4 + 2]; } else { px[p] = G.g[q]; px[p + 1] = G.g[q]; px[p + 2] = G.g[q]; }
+        px[p + 3] = 255;
+      }
+    }
+    cut.getContext('2d').putImageData(new ImageData(px, cut.width, cut.height), 0, 0);
+    // The cut-out before it is made smaller: the colors of the text are found in it (see colorMasks).
+    const full = { img: { data: px, width: cut.width, height: cut.height }, margin: m };
+    const small = document.createElement('canvas'); small.width = Math.max(8, Math.round(cut.width * s)); small.height = Math.max(8, Math.round(cut.height * s));
+    const sg = small.getContext('2d', { willReadFrequently: true }); sg.fillStyle = '#fff'; sg.fillRect(0, 0, small.width, small.height);
+    sg.imageSmoothingEnabled = true; sg.imageSmoothingQuality = 'high';
+    sg.drawImage(cut, 0, 0, small.width, small.height);
+    cut.width = 0;
+    // The pictures to read: black text on white. For a large heading what stands out from the background at the edge of
+    // the cut-out (lighter or darker; null: G as it is); then, unless that was read reliably (mean confidence 85), one
+    // picture per color of the text, if it has clearly different ones.
+    const img = own ? sg.getImageData(0, 0, small.width, small.height) : null;
+    const pics = big ? [own ? headingMask(img, m * s) || normalizeForOcr(img) : null] : [];
+    let more = own;
+    if (!big && distinct) { pics.push(...colorMasks(img, m * s, full)); more = false; }
+    if (!pics.length && !tryAi) { small.width = 0; continue; }
+    // Back to the coordinates of G.
+    const fx = (x1 - x0) / small.width; const fy = (y1 - y0) / small.height;
+    const back = (bb) => ({ x0: x0 + bb.x0 * fx, y0: y0 + bb.y0 * fy, x1: x0 + bb.x1 * fx, y1: y0 + bb.y1 * fy });
+    let best = null;
+    for (let k = 0; k < pics.length; k++) {
+      const N = pics[k];
+      if (N) sg.putImageData(new ImageData(grayToRgba(N), N.width, N.height), 0, 0);
+      if (globalThis.__ocrPictures) globalThis.__ocrPictures.push(small.toDataURL('image/png'));
+      let res;
+      try { ({ data: res } = await worker.recognize(small, {}, { blocks: true, text: false })); } catch { continue; }
+      const got = []; let score = 0; let count = 0;
+      for (const b of res.blocks || []) for (const pa of b.paragraphs) for (const l of pa.lines) {
+        if (globalThis.__ocrRaw) globalThis.__ocrRaw.push({ text: 'second', conf: Math.round(l.confidence), box: a, words: `scale ${s.toFixed(2)}${N?.color ? ` color ${N.color}` : ''}: ${l.words.map((w) => `${w.text}:${Math.round(w.confidence)}`).join(' ')}` });
+        // A line counts if it was read reliably as a whole (mean confidence by letters) and has a word of two or more
+        // letters or digits with good confidence.
+        // (In an unread area, words where the first reading read reliably stay as they are.)
+        const ws = l.words.filter((w) => w.text.trim()).map((w) => ({ text: w.text, confidence: w.confidence, bbox: back(w.bbox), symbols: (w.symbols || []).map((y) => ({ text: y.text, confidence: y.confidence, bbox: back(y.bbox) })) }))
+          .filter((w) => line || !sure.some((q) => overlap(box(w.bbox), q) > 0.3 * Math.min(area(box(w.bbox)), area(q))));
+        const n = ws.reduce((t, w) => t + Math.max(1, letters(w.text)), 0);
+        const mean = ws.reduce((t, w) => t + w.confidence * Math.max(1, letters(w.text)), 0) / Math.max(1, n);
+        if (mean < 65 || !ws.some((w) => w.confidence >= 70 && letters(w.text) >= 2)) continue;
+        got.push(ws); score += (n * mean) / 100; count += n;
+      }
+      if (got.length && (!best || score > best.score)) best = { got, score, mean: (score / Math.max(1, count)) * 100 };
+      if (more && k === pics.length - 1 && !(best?.mean >= 85)) { pics.push(...colorMasks(img, m * s, full)); more = false; }
+    }
+    if (tryAi && !(best?.mean >= 85)) {
+      const lns = await readLines(full.img).catch((e) => { console.warn('AI reading', e); return []; });
+      const got = []; let score = 0; let count = 0;
+      for (const ln of lns) {
+        // Without letter boxes afterwards: the recognition knows only roughly where each letter lies, over the full height
+        // of the line, and the font comparison measures the heights of small letters and capitals on such boxes.
+        const ws = fitWordsToInk(G, ln.words.map((w) => ({ ...w, bbox: { x0: x0 + w.bbox.x0, y0: y0 + w.bbox.y0, x1: x0 + w.bbox.x1, y1: y0 + w.bbox.y1 }, symbols: w.symbols.map((y) => ({ ...y, bbox: { x0: x0 + y.bbox.x0, y0: y0 + y.bbox.y0, x1: x0 + y.bbox.x1, y1: y0 + y.bbox.y1 } })) })))
+          .map((w) => ({ ...w, symbols: [], ai: true }))
+          .filter((w) => line || !sure.some((q) => overlap(box(w.bbox), q) > 0.3 * Math.min(area(box(w.bbox)), area(q))));
+        if (globalThis.__ocrRaw) globalThis.__ocrRaw.push({ text: 'ai', conf: Math.round(ln.conf * 100), box: a, words: `AI: ${ws.map((w) => `${w.text}:${Math.round(w.confidence)}`).join(' ')}` });
+        const n = ws.reduce((t, w) => t + Math.max(1, letters(w.text)), 0);
+        const mean = ws.reduce((t, w) => t + w.confidence * Math.max(1, letters(w.text)), 0) / Math.max(1, n);
+        if (!ws.length || mean < 65 || !ws.some((w) => w.confidence >= 70 && letters(w.text) >= 2)) continue;
+        got.push(ws); score += (n * mean) / 100; count += n;
+      }
+      if (got.length && (!best || score > best.score)) best = { got, score, mean: (score / Math.max(1, count)) * 100, ai: true };
+    }
+    if (globalThis.__ocrRaw) globalThis.__ocrRaw.push({ text: 'region', conf: 0, box: a, words: `${big ? 'large ' : ''}${line ? 'line ' : ''}pictures ${pics.length}${tryAi ? ' + AI' : ''}, best ${best ? best.score.toFixed(1) : '-'}${best?.ai ? ' (AI)' : ''}` });
+    small.width = 0;
+    // A line read again replaces the first reading only if it is clearly better (reliable letters, as score above).
+    // (About as many letters, read with clearly more confidence; or clearly more reliable letters.)
+    if (line && best) {
+      // (Only the words of the first reading that it read fairly reliably: nonsense in a heading has many "letters".)
+      const first = lines.flatMap((l) => l.words).filter((w) => w.text.trim() && w.confidence >= 50 && overlap(box(w.bbox), a) > 0.5 * area(box(w.bbox)));
+      const n0 = first.reduce((t, w) => t + Math.max(1, letters(w.text)), 0);
+      const s0 = first.reduce((t, w) => t + (Math.max(1, letters(w.text)) * w.confidence) / 100, 0);
+      const n1 = best.got.flat().reduce((t, w) => t + Math.max(1, letters(w.text)), 0);
+      const better0 = (b) => (n1 >= n0 * 0.8 && (b.score / Math.max(1, n1)) * 100 >= (s0 / Math.max(1, n0)) * 100 + 5) || b.score > s0 * 1.15;
+      // (The AI package's reading with the very same letters changes nothing but the boxes, which fit less well.)
+      const plainText = (ws) => ws.map((w) => w.text).join('').replace(/[^\p{L}\p{N}]/gu, '');
+      const mine = lines.flatMap((l) => l.words).filter((w) => w.text.trim() && overlap(box(w.bbox), a) > 0.5 * area(box(w.bbox)));
+      const same = best.ai && plainText(best.got.flat()) === plainText(mine);
+      const theirs = best.ai ? best.got.flat().filter((w) => plainText([w])) : [];
+      const mineWords = mine.filter((w) => plainText([w]));
+      if (same) {
+        // The AI package confirms what the first reading saw: its words keep their boxes and get the confidence of the
+        // package's words with the same letters (uncertain words would otherwise be left out).
+        let j = 0;
+        for (const w of mineWords) {
+          const t = plainText([w]);
+          while (j < theirs.length && plainText([theirs[j]]) !== t) j++;
+          if (j < theirs.length) { w.confidence = Math.max(w.confidence, theirs[j].confidence); j++; }
+        }
+      } else if (best.ai && theirs.length && theirs.length === mineWords.length && better0(best)) {
+        // As many words as the first reading, some read differently ("Grine" for "Grüne"): the words keep their boxes,
+        // which fit the letters (the font comparison depends on them), and take the package's text and confidence.
+        mineWords.forEach((w, k) => { w.text = theirs[k].text; w.confidence = Math.max(w.confidence, theirs[k].confidence); });
+        if (globalThis.__ocrRaw) globalThis.__ocrRaw.push({ text: 'line again', conf: 0, box: a, words: `AI text into the first reading's ${mineWords.length} words` });
+        continue;
+      }
+      // On a calm background (a screenshot, a flyer) the package only confirms or corrects a first reading that was mostly
+      // reliable (above): its own boxes replace those of the first reading where colors cannot help (a photo behind the
+      // text) or where the first reading was mostly unreliable.
+      const calmBehind = best.ai && n0 >= n1 * 0.5 && edgeBackground(full.img, m).calm >= 0.7;
+      const better = !same && !calmBehind && better0(best);
+      if (globalThis.__ocrRaw) globalThis.__ocrRaw.push({ text: 'line again', conf: 0, box: a, words: `first ${n0} letters ${s0.toFixed(1)}, again ${n1} letters ${best.score.toFixed(1)}: ${better ? 'taken' : 'kept'}` });
+      if (!better) continue;
+    }
+    for (const ws of best?.got || []) {
+      // What the first reading made of this area goes, if it was less certain (of a line read again: all of it).
+      const lb = [Math.min(...ws.map((w) => w.bbox.x0)), Math.min(...ws.map((w) => w.bbox.y0)), Math.max(...ws.map((w) => w.bbox.x1)), Math.max(...ws.map((w) => w.bbox.y1))];
+      const conf = Math.min(...ws.map((w) => w.confidence));
+      for (const ol of lines) ol.words = ol.words.filter((w) => !(overlap(box(w.bbox), lb) > 0.3 * area(box(w.bbox)) && (line || w.confidence < Math.max(60, conf))));
+      // Words on the row of a line that is already there (the rest of it, or an earlier piece) join that line: as a line
+      // of its own, a piece read again would become a paragraph of its own ("Apfelpresse" beside "Kinderecke").
+      const lh = lb[3] - lb[1];
+      const host = lines.find((l) => l.words.length && Math.min(l.bbox.y1, lb[3]) - Math.max(l.bbox.y0, lb[1]) > 0.5 * Math.min(l.bbox.y1 - l.bbox.y0, lh)
+        && Math.max(l.bbox.x0, lb[0]) - Math.min(l.bbox.x1, lb[2]) < 1.5 * Math.max(l.bbox.y1 - l.bbox.y0, lh));
+      if (host) {
+        host.words = [...host.words, ...ws].sort((p, q) => p.bbox.x0 - q.bbox.x0);
+        host.bbox = { x0: Math.min(host.bbox.x0, lb[0]), y0: Math.min(host.bbox.y0, lb[1]), x1: Math.max(host.bbox.x1, lb[2]), y1: Math.max(host.bbox.y1, lb[3]) };
+        host.text = host.words.map((w) => w.text).join(' ');
+      } else {
+        const nl = { words: ws, text: ws.map((w) => w.text).join(' '), confidence: conf, bbox: { x0: lb[0], y0: lb[1], x1: lb[2], y1: lb[3] } };
+        data.blocks.push({ paragraphs: [{ lines: [nl] }] });
+        lines.push(nl);
+      }
+      added += ws.length;
+    }
+  }
+  return added;
 }
 
 /**
@@ -200,6 +426,20 @@ export async function straightenedPage(app, i, angle, dpi) {
   return jpeg;
 }
 
+/** Is the text in a box (pixels of the rendered page) lighter than the background around it, as in dark mode? */
+function lightText(img, box) {
+  const lum = (k) => 0.299 * img.data[k] + 0.587 * img.data[k + 1] + 0.114 * img.data[k + 2];
+  const x0 = Math.max(0, Math.floor(box[0]) - 3); const y0 = Math.max(0, Math.floor(box[1]) - 3);
+  const x1 = Math.min(img.width - 1, Math.ceil(box[2]) + 3); const y1 = Math.min(img.height - 1, Math.ceil(box[3]) + 3);
+  if (x1 - x0 < 4 || y1 - y0 < 4) return false;
+  const edge = [];
+  for (let x = x0; x <= x1; x++) edge.push(lum((y0 * img.width + x) * 4), lum((y1 * img.width + x) * 4));
+  for (let y = y0; y <= y1; y++) edge.push(lum((y * img.width + x0) * 4), lum((y * img.width + x1) * 4));
+  const bg = median(edge);
+  let lighter = 0; let darker = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const v = lum((y * img.width + x) * 4); if (v > bg + 40) lighter++; else if (v < bg - 40) darker++; }
+  return lighter > darker;
+}
 const median = (a) => { const s = [...a].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; };
 /**
  * Minimum confidence of a word (0 to 100). In tests with scans, correctly read text was at 82 to 96,
@@ -215,10 +455,10 @@ const CANDIDATES = ['Arial', 'Segoe UI', 'Calibri', 'Aptos', 'Verdana', 'Tahoma'
 function measurer() {
   const ctx = document.createElement('canvas').getContext('2d');
   const cache = new Map();
-  return (family, bold, text, px) => {
-    const key = `${family}|${bold}|${px}|${text}`;
+  return (family, bold, text, px, italic = false) => {
+    const key = `${family}|${bold}|${italic}|${px}|${text}`;
     if (!cache.has(key)) {
-      ctx.font = `${bold ? '700 ' : ''}${px}px ${cssFamily(family)}`;
+      ctx.font = `${italic ? 'italic ' : ''}${bold ? '700 ' : ''}${px}px ${cssFamily(family)}`;
       const m = ctx.measureText(text);
       cache.set(key, { asc: m.actualBoundingBoxAscent, ink: m.actualBoundingBoxLeft + m.actualBoundingBoxRight });
     }
@@ -228,15 +468,16 @@ function measurer() {
 
 /**
  * Evaluates the text recognition result together with the pixels: baseline, bullets, punctuation,
- * bold text, the font itself and its size, paragraphs. Returns words in page coordinates
+ * bold text, the font itself and its size, paragraphs. G: grayscale image for reading, L: the same without amplification. Returns words in page coordinates
  * ({ text, x, y (baseline), width, height (font size), line, par }) and details per paragraph.
  */
-export async function layoutPage(data, viewport, G) {
+export async function layoutPage(data, viewport, G, L = G, { scale = 1, lightText: light = null, pixels = null } = {}) {
   // 1. Lines, split at large gaps (table columns).
-  const segs = [];
+  const segs = []; const wide = []; let lineId = 0;
   for (const b of data.blocks || []) for (const pa of b.paragraphs) for (const l of pa.lines) {
+    lineId++;
     let ws = l.words.filter((w) => w.text.trim()).map((w) => ({
-      text: w.text.trim(), conf: w.confidence, symbols: w.symbols || [],
+      text: w.text.trim(), conf: w.confidence, symbols: w.symbols || [], ai: !!w.ai,
       box: inkBox(G, [w.bbox.x0 - 1, w.bbox.y0 - 1, w.bbox.x1 + 1, w.bbox.y1 + 1]) || [w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1],
     }));
     // Remnants of lines (rows of dots and dashes) are not text.
@@ -246,7 +487,14 @@ export async function layoutPage(data, viewport, G) {
     // a punctuation mark directly after the previous word, and words in an otherwise reliably read line. What
     // recognition thinks it reads in logos and graphics is uncertain (below 40 of 100) and so stays out.
     const sure = median(ws.map((w) => w.conf));
-    const h0 = median(ws.map((w) => w.box[3] - w.box[1]));
+    let h0 = median(ws.map((w) => w.box[3] - w.box[1]));
+    // A logo or a colored block read as a character or as part of a word is not text.
+    // (Text height from words of two or more letters or digits: a block read as "I" can be taller than the text.)
+    const hw = ws.filter((w) => (w.text.match(/[\p{L}\p{N}]/gu) || []).length >= 2).map((w) => w.box[3] - w.box[1]);
+    const ht = hw.length ? median(hw) : h0;
+    ws = ws.map((w) => ({ ...w, box: trimSolid(G, pixels, w.box, ht) })).filter((w) => w.box);
+    if (!ws.length) continue;
+    h0 = median(ws.map((w) => w.box[3] - w.box[1]));
     // Words below MIN_CONF in a reliable line stay for now and are checked by their width below.
     ws = ws.filter((w, k) => {
       if (w.conf >= MIN_CONF || (k > 0 && /^[.,:;!?]$/.test(w.text) && w.box[0] - ws[k - 1].box[2] < 0.3 * h0)
@@ -260,12 +508,14 @@ export async function layoutPage(data, viewport, G) {
     const tallH = ws.filter((w) => TALL.test(w.text)).map((w) => w.box[3] - w.box[1]);
     const s0 = tallH.length ? median(tallH) / 0.71 : median(ws.map((w) => w.box[3] - w.box[1])) / 0.5;
     let cur = [ws[0]];
+    const yc = (ws[0].box[1] + ws[0].box[3]) / 2;
     for (let k = 1; k < ws.length; k++) {
-      if (ws[k].box[0] - ws[k - 1].box[2] > 2 * s0) { segs.push(cur); cur = []; }
+      if (ws[k].box[0] - ws[k - 1].box[2] > 2 * s0) { Object.assign(cur, { s0, line: lineId }); segs.push(cur); cur = []; wide.push({ line: lineId, a: ws[k - 1].box[2], b: ws[k].box[0], yc, s0 }); }
       cur.push(ws[k]);
     }
-    segs.push(cur);
+    Object.assign(cur, { s0, line: lineId }); segs.push(cur);
   }
+  splitAtGutters(segs, wide);
 
   // 2. Baseline, height, bullets and punctuation per line.
   let lines = [];
@@ -362,18 +612,37 @@ export async function layoutPage(data, viewport, G) {
     n: l.words.length, first: l.words[0].box[2] - l.words[0].box[0], lower: /^\p{Ll}/u.test(l.words[0].text),
   })));
   const words = []; const pars = [];
-  const measured = groups.map((g) => median(g.map((k) => lines[k]).map((l) => (l.marker ? sizeIn(family || 'Arial', l.of) : family ? sizeIn(family, l) : l.s))));
+  // Font per paragraph: all installed fonts compared with the letters in the image (bold and italic included).
+  // Without the font fingerprints, the font found above for the whole page applies.
+  let matched = null;
+  try { matched = await matchFonts(L, groups.map((g) => g.map((k) => lines[k]).filter((l) => !l.marker)), { scale, lightText: light, pixels }); } catch (e) { console.warn('Font matching', e); }
+  const styleOf = groups.map((g, gi) => {
+    const best = matched?.[gi]?.[0];
+    if (best) return { family: best.family, bold: best.bold, italic: best.italic, fonts: matched[gi] };
+    return { family, bold: null, italic: false, fonts: null };
+  });
+  const sizeWith = (st, l) => {
+    const fam = st.family || 'Arial'; const src = l.marker ? l.of : l;
+    if (!st.family && !l.marker) return l.s;
+    const b = st.bold === null ? src.bold : st.bold;
+    return sizeIn(fam, { ...src, bold: b });
+  };
+  const measured = groups.map((g, gi) => median(g.map((k) => sizeWith(styleOf[gi], lines[k]))));
   // Text of the same size is measured a few percent differently per line (blur, noise). Paragraphs
   // whose sizes differ by at most 6 % get the same size: changed text looks the same everywhere.
   const sizeOf = measured.map((px) => median(measured.filter((q) => Math.abs(q / px - 1) <= 0.06)));
   groups.forEach((g, gi) => {
     const ls = g.map((k) => lines[k]);
     const px = sizeOf[gi];
-    const fits = family ? ls.filter((l) => !l.marker && textOf(l).length >= 8).map((l) => (l.x1 - l.x0) / measure(family, l.bold, textOf(l), Math.round(px * 10) / 10).ink) : [];
+    const st = styleOf[gi];
+    // Bold: from the font that fits, or when its strokes are clearly thicker than those of the rest of the image (this
+    // comparison within the image also holds where the screen makes all text look bolder, as in dark mode).
+    const thicker = ls.filter((l) => l.bold).length * 2 > ls.length;
+    const bold = st.bold === null ? thicker : st.bold || thicker;
+    const fits = st.family ? ls.filter((l) => !l.marker && textOf(l).length >= 8).map((l) => (l.x1 - l.x0) / measure(st.family, bold, textOf(l), Math.round(px * 10) / 10, st.italic).ink) : [];
     const tz = fits.length ? Math.min(1.12, Math.max(0.88, median(fits))) : 1;
-    const bold = ls.filter((l) => l.bold).length * 2 > ls.length;
     const par = pars.length;
-    pars.push({ font: family, bold, tz: Math.round(tz * 1000) / 10 });
+    pars.push({ font: st.family, bold, italic: !!st.italic, tz: Math.round(tz * 1000) / 10, fonts: st.fonts ? st.fonts.map((f) => ({ family: f.family, bold: f.bold, italic: f.italic })) : null, approx: !!st.fonts?.approx });
     for (const k of g) {
       const l = lines[k];
       for (const w of l.words) {
@@ -454,9 +723,12 @@ async function imagePixels(d, pageIdx, name, W, H) {
 /**
  * Really removes recognized text from the image below: the letters are painted over with the background
  * in the image itself, and the image is replaced. rects: word boxes in page coordinates.
- * Returns { done, color, bg } (colors 0..1) or { done: false } if there is no image below.
+ * Returns { done, color, bg, warn } (colors 0..1; warn: the spot may stay visible, see eraseText) or { done: false } if
+ * there is no image below. With o.effects also the shadow and outline of the text (see detectEffects), which are
+ * removed with the letters: effects { text, shadow: { dx, dy, color }, outline: { width, color } } in page units, colors
+ * 0..1 (text: the color of the letters alone), null if the text has none.
  */
-export async function eraseInImages(d, pageIdx, rects) {
+export async function eraseInImages(d, pageIdx, rects, o = {}) {
   const page = d.getPage(pageIdx);
   const images = interpret(page).items.filter((o) => o.kind === 'image');
   // For each word, the images visible at its position: from top to bottom, each gets the part of the
@@ -481,7 +753,7 @@ export async function eraseInImages(d, pageIdx, rects) {
     }
   }
   if (!byImage.size) return { done: false };
-  let color = null; let bg = null;
+  let color = null; let bg = null; let warn = null; let effects = null;
   for (const [img, rs] of byImage) {
     const dims = imageDims(page, img.name);
     if (!dims || !dims.width || !dims.height) continue;
@@ -494,7 +766,41 @@ export async function eraseInImages(d, pageIdx, rects) {
       return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     });
     const { canvas, ctx, img: data } = await imagePixels(d, pageIdx, img.name, W, H);
-    const r = eraseText(data, pxRects);
+    // Shadow and outline of the text, found before the letters go; the spots grow by them so they go too.
+    const fx = o.effects ? detectEffects(data, pxRects) : { shadow: null, outline: null };
+    const grow = fx.area ? Math.ceil((fx.outline?.width || 0) + (fx.shadow ? Math.hypot(fx.shadow.dx, fx.shadow.dy) : 0)) + 4 : 0;
+    if (!effects && (fx.shadow || fx.outline)) {
+      // From image pixels to page units (y upwards), colors 0..1.
+      const kx = (img.bbox[2] - img.bbox[0]) / W; const ky = (img.bbox[3] - img.bbox[1]) / H;
+      const c01 = (c) => c.map((v) => Math.round((v / 255) * 1000) / 1000);
+      effects = {
+        text: fx.text ? c01(fx.text) : null,
+        shadow: fx.shadow ? { dx: fx.shadow.dx * kx, dy: -fx.shadow.dy * ky, color: c01(fx.shadow.color) } : null,
+        outline: fx.outline ? { width: fx.outline.width * kx, color: c01(fx.outline.color) } : null,
+      };
+    }
+    // With the AI package, the original pixels are kept: where the fill may show, the package fills once more.
+    const ai = await aiReady();
+    const orig = ai ? new Uint8ClampedArray(data.data) : null;
+    const r = eraseText(data, pxRects, { grow, extra: fx.area || null, mask: ai });
+    let byAi = false;
+    const aiBox = orig && r.mask && r.visibility >= AI_FILL ? maskBox(r.mask, W, H) : null;
+    if (aiBox && !plainAround(orig, r.mask, W, aiBox)) {
+      const box = aiBox;
+      const res = box ? await fillWithAi({ data: orig, width: W, height: H }, r.mask, box).catch((e) => { console.warn('AI fill', e); return null; }) : null;
+      if (res) {
+        const bw = box[2] - box[0];
+        for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) {
+          if (!r.mask[y * W + x]) continue;
+          const p = (y * W + x) * 4; const q = ((y - box[1]) * bw + x - box[0]) * 4;
+          data.data[p] = res[q]; data.data[p + 1] = res[q + 1]; data.data[p + 2] = res[q + 2];
+        }
+        // The package's fill is not judged by the score of DocPilot's own fill: no hint.
+        r.warn = null; byAi = true;
+      }
+    }
+    // Only used by the measurements (tests/ocr-bench.js): the image after removing the letters.
+    if (globalThis.__eraseLog) globalThis.__eraseLog.push({ W, H, rects: pxRects, img: new ImageData(new Uint8ClampedArray(data.data), W, H), warn: r.warn || null, fx: fx.area ? { shadow: fx.shadow, outline: fx.outline, text: fx.text } : null, ai: byAi, visibility: r.visibility });
     if (!r.erased) { canvas.width = 0; continue; }
     ctx.putImageData(data, 0, 0);
     const blob = await new Promise((res) => canvas.toBlob(res, dims.jpeg ? 'image/jpeg' : 'image/png', 0.92));
@@ -510,9 +816,39 @@ export async function eraseInImages(d, pageIdx, rects) {
     // Create the new image as an object right away (otherwise only when saving): whoever reads the page afterwards
     // finds it. Only the image, not d.flush(): that would also finalize fonts before anything is written with them.
     await fresh.embed();
-    color = color || r.color; bg = bg || r.bg;
+    color = color || r.color; bg = bg || r.bg; warn = warn || r.warn;
   }
-  return { done: !!color || !!bg, color, bg };
+  return { done: !!color || !!bg, color, bg, warn, effects };
+}
+
+/**
+ * From this score of DocPilot's own fill on (see fillSpot in inpaint.js; from VISIBLE = 5 it says the spot may show), the
+ * AI package fills the spot once more, if it is installed: below the hint, since its fill takes about 1.3 s.
+ */
+const AI_FILL = 3.5;
+/**
+ * Is the background around the filled pixels plain (most of it within 6 levels of its median color in each channel)?
+ * There DocPilot's own fill is exact, and the AI package would only carry on faint rests (a soft shadow) into the spot.
+ */
+function plainAround(img, mask, W, box) {
+  const ch = [[], [], []];
+  for (let y = box[1]; y < box[3]; y += 2) for (let x = box[0]; x < box[2]; x += 2) {
+    if (mask[y * W + x]) continue;
+    const p = (y * W + x) * 4; ch[0].push(img[p]); ch[1].push(img[p + 1]); ch[2].push(img[p + 2]);
+  }
+  if (!ch[0].length) return true;
+  const m = ch.map((a) => { const v = [...a].sort((p, q) => p - q); return v[Math.floor(v.length / 2)]; });
+  let near = 0;
+  for (let k = 0; k < ch[0].length; k++) if (Math.abs(ch[0][k] - m[0]) <= 6 && Math.abs(ch[1][k] - m[1]) <= 6 && Math.abs(ch[2][k] - m[2]) <= 6) near++;
+  return near >= ch[0].length * 0.8;
+}
+/** The part of the image the AI package fills in: the filled pixels with half their height (at least 24 pixels) around. */
+function maskBox(mask, W, H) {
+  let x0 = W; let y0 = H; let x1 = -1; let y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mask[y * W + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const m = Math.max(24, Math.round((y1 - y0 + 1) * 0.5));
+  return [Math.max(0, x0 - m), Math.max(0, y0 - m), Math.min(W, x1 + 1 + m), Math.min(H, y1 + 1 + m)];
 }
 
 /**

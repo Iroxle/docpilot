@@ -88,6 +88,7 @@ function buildMenu({ recent, send, openRecent, devtools }) {
         { label: 'Page Display', submenu: [c('Single page', 'layout', 'CmdOrCtrl+Alt+1', 'single'), c('Continuous', 'layout', 'CmdOrCtrl+Alt+2', 'continuous'), c('Two pages', 'layout', 'CmdOrCtrl+Alt+3', 'double'), c('Two pages continuous', 'layout', 'CmdOrCtrl+Alt+4', 'double-continuous')] },
         { label: 'Zoom', submenu: [c('Zoom in', 'zoom-in', 'CmdOrCtrl+='), c('Zoom out', 'zoom-out', 'CmdOrCtrl+-'), sep, c('Fit page', 'zoom', 'CmdOrCtrl+0', 'page'), c('Actual size', 'zoom', 'CmdOrCtrl+1', 'actual'), c('Fit width', 'zoom', 'CmdOrCtrl+2', 'width'), c('Fit visible height', 'zoom', 'CmdOrCtrl+3', 'height'), sep, c('Marquee zoom', 'tool', undefined, 'zoom')] },
         { label: 'Show/Hide', submenu: [c('Rulers', 'toggle-rulers', 'CmdOrCtrl+R'), c('Grid', 'toggle-grid', 'CmdOrCtrl+U'), c('Sidebar', 'toggle-right', 'F4'), c('Tools pane', 'toggle-left', 'Shift+F4')] },
+        c('Show original', 'show-original', 'CmdOrCtrl+Shift+O'),
         sep,
         c('All tools', 'show-tools'),
         c('Reading mode', 'reading-mode', 'CmdOrCtrl+H'),

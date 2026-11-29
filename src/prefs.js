@@ -1,5 +1,6 @@
 // Preferences (Ctrl+K): categories on the left, settings on the right.
 import { h } from './util.js';
+import { aiReset } from './ai.js';
 
 export const DEFAULTS = {
   appearance: 'light', restoreDocs: false, recentCount: 10,
@@ -16,6 +17,7 @@ export const DEFAULTS = {
   searchCase: false, searchWhole: false,
   autosaveMinutes: 2, thumbSize: 150, measureSnap: true,
   ocrOnOpen: 'ask', ocrOnCreate: true, ocrLang: 'deu+eng', ocrDeskew: false,
+  aiUse: true,
 };
 export const withDefaults = (s) => ({ ...DEFAULTS, ...(s || {}) });
 
@@ -64,6 +66,10 @@ const CATEGORIES = () => [
     { k: 'ocrDeskew', type: 'checkbox', label: 'Straighten skewed scans automatically when recognizing text', help: 'Default: off. A skewed page is always straightened for reading; the recognized text still lies over the skewed image afterwards. When turned on, the image of the page itself is also rotated straight (as with "Straighten page" under "Scan & OCR"). Pages that are already straight and pages with normal text stay unchanged.' },
     { k: 'ocrLang', type: 'select', label: 'Text recognition language', options: [['deu+eng', 'German + English'], ['deu', 'German'], ['fra', 'French'], ['ita', 'Italian'], ['eng', 'English'], ['deu+fra+ita+eng', 'All four languages (slower)']], help: 'Text recognition runs entirely on this PC, without the internet. Recognized text can be searched, copied and changed under "Edit PDF".' },
   ] },
+  { id: 'ai', label: 'AI package', fields: [
+    { type: 'custom', render: () => aiPackage() },
+    { k: 'aiUse', type: 'checkbox', label: 'Use the AI package when it is installed', help: 'When turned off, DocPilot reads and changes text in images without it; the package stays installed.' },
+  ] },
   { id: 'page', label: 'Page Display', fields: [
     { k: 'defaultZoom', type: 'select', label: 'Zoom', options: [['width', 'Fit width'], ['page', 'Fit page'], ['height', 'Fit visible height'], ['actual', 'Actual size']] },
     { k: 'defaultLayout', type: 'select', label: 'Page layout', options: [['continuous', 'Continuous'], ['single', 'Single page'], ['double', 'Two pages'], ['double-continuous', 'Two pages continuous']] },
@@ -83,6 +89,55 @@ const CATEGORIES = () => [
   ] },
 ];
 
+// The optional AI package: its download runs in the main process (electron/aipack.js) and goes on when Preferences
+// are closed; the progress reaches the block shown last.
+let aiProgress = null; let aiHooked = false;
+const mb = (b) => `${(b / 1e6).toFixed(1)} MB`;
+/** Block in Preferences: what the package does, where it comes from, its state, and download or removal. */
+function aiPackage() {
+  const status = h('div', { class: 'ai-status', data: { aiStatus: '' } });
+  const fill = h('div', {});
+  const bar = h('div', { class: 'ai-bar', hidden: true }, fill);
+  const buttons = h('div', { class: 'ai-buttons' });
+  const box = h('div', { class: 'pref-row ai-pack' },
+    h('p', { class: 'ai-what' }, 'Reads text that the normal text recognition misses (for example a heading with an outline on a photo), and rebuilds the background on photos more naturally when text in an image is changed. It runs entirely on this computer; nothing is sent anywhere.'),
+    h('div', { class: 'pref-help' }, 'Downloaded once from the original sources: Hugging Face for the models (PaddleOCR from PaddlePaddle, MI-GAN from Picsart AI Research), jsDelivr for the runtime (ONNX Runtime from Microsoft). Each file is checked before it is installed. Licenses: Apache License 2.0 (PaddleOCR), MIT License (MI-GAN, ONNX Runtime).'),
+    status, bar, buttons);
+  const btn = (label, attr, onclick, primary = false) => h('button', { class: `btn ${primary ? 'primary' : ''}`, type: 'button', data: { [attr]: '1' }, onclick }, label);
+  const show = (st, note = '') => {
+    box.dataset.state = st.busy ? 'busy' : st.installed ? 'installed' : 'missing';
+    bar.hidden = !st.busy;
+    if (st.busy) {
+      status.textContent = 'Downloading…';
+      buttons.replaceChildren(btn('Cancel', 'aiCancel', () => window.dp.aiCancel()));
+    } else if (st.installed) {
+      status.textContent = note || `Installed (${mb(st.total)}).`;
+      buttons.replaceChildren(btn('Remove', 'aiRemove', async () => { aiReset(); show(await window.dp.aiRemove(), 'Removed.'); aiReset(); }));
+    } else {
+      status.textContent = note || 'Not installed.';
+      buttons.replaceChildren(btn(`Download and install (${mb(st.total)})`, 'aiInstall', install, true));
+    }
+  };
+  const install = async () => {
+    show({ busy: true });
+    const r = await window.dp.aiInstall();
+    aiReset();
+    if (!box.isConnected) return;
+    if (r.error) show(r, `The download did not work (${r.error}). Nothing was changed.`);
+    else if (r.cancelled) show(r, 'Download cancelled. Nothing was changed.');
+    else show(r, `Installed (${mb(r.total)}). It is used from now on.`);
+  };
+  aiProgress = (done, total) => {
+    if (!box.isConnected) return;
+    bar.hidden = false; fill.style.width = `${Math.round((done / total) * 100)}%`;
+    status.textContent = `Downloading… ${mb(done)} of ${mb(total)}`;
+  };
+  if (!aiHooked && window.dp?.onAiProgress) { aiHooked = true; window.dp.onAiProgress((d, t) => aiProgress?.(d, t)); }
+  status.textContent = '…';
+  window.dp?.aiStatus().then((st) => show(st)).catch(() => { status.textContent = 'Not available.'; });
+  return box;
+}
+
 /**
  * Opens Preferences. Returns the new values or null if cancelled.
  * policy: IT policy. Blocked options are grayed out and stay off.
@@ -96,6 +151,7 @@ export function openPreferences(current, startAt, policy = {}) {
     const nav = h('div', { class: 'pref-nav', role: 'tablist' });
     const pane = h('div', { class: 'pref-pane' });
     const field = (f) => {
+      if (f.type === 'custom') return f.render();
       const v = work[f.k];
       let input;
       if (f.type === 'checkbox') {

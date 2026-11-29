@@ -6,6 +6,7 @@ import { Overlay } from './overlay.js';
 import { PageEditor } from './editor.js';
 import { Find } from './find.js';
 import { FieldDetector } from './formauto.js';
+import { OriginalView } from './original.js';
 import { Panels, Organizer } from './panels.js';
 import { Tools } from './tools.js';
 import { h, $, $$, icon, ibtn, toast, errToast, busy, formDialog, messageBox, fmtDate, fmtSize, contextMenu, MAC, emptyState, canvasBytes } from './util.js';
@@ -15,7 +16,11 @@ import { Scripting } from './scripting.js';
 import { FormCalc } from './formcalc.js';
 import { loadFonts } from './fonts.js';
 import { scannedPages } from './scan.js';
+import { setAiEnabled } from './ai.js';
+import { photoSheet } from './pdf/scanfix.js';
+import { prepareFontMatching } from './fontmatch.js';
 import { fileToPdf } from './convert.js';
+import { IMAGE_FILE, IMAGE_EXTENSIONS, FORMAT_INFO, imageFileToPdf, documentToImages, saveFormatOf, writesBack } from './imagefile.js';
 import { printDocument } from './print.js';
 import { Autosave } from './autosave.js';
 import { openPalette } from './palette.js';
@@ -42,6 +47,17 @@ const THUMB_W = 320;
 async function firstPagePicture(path) {
   const st = await dp.fileStat(path);
   if (!st || st.size > 80e6) return null;
+  // Images (PNG, JPEG, WebP; not TIFF, which the browser cannot show): scaled down directly.
+  if (IMAGE_FILE.test(path)) {
+    if (/\.(tiff?|heic|heif)$/i.test(path)) return null;
+    try {
+      const bmp = await createImageBitmap(new Blob([await dp.readFile(path)]));
+      const c = document.createElement('canvas'); c.width = THUMB_W; c.height = Math.max(1, Math.round((bmp.height * THUMB_W) / bmp.width));
+      const g = c.getContext('2d', { alpha: false }); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+      return await dp.recentThumb(path, await canvasBytes(c, 'image/jpeg', 0.85));
+    } catch { return null; }
+  }
   const task = pdfjs.getDocument({ data: await dp.readFile(path), ...RENDER_OPTS });
   try {
     const pdf = await task.promise;
@@ -93,8 +109,11 @@ class App {
     this.editor = new PageEditor(this);
     // All fonts like in Word, loaded in the background; new text starts in Word's default font.
     this.fontsReady = loadFonts().then(() => this.editor.useWordDefault());
+    // Font matching for text in images: prepared in the background once the window is idle.
+    setTimeout(() => prepareFontMatching().catch(() => {}), 10000);
     this.find = new Find(this);
     this.fieldDetect = new FieldDetector(this);
+    this.original = new OriginalView(this);
     this.organizer = new Organizer(this);
     this.tools = new Tools(this);
     this.overlay.tools = this.tools;
@@ -130,6 +149,7 @@ class App {
   applySettings() {
     const s = this.settings;
     Doc.settings = s;
+    setAiEnabled(s.aiUse);
     document.body.classList.toggle('form-hl', !!s.formHighlight);
     this.formHighlight = !!s.formHighlight;
     for (const k of ['freetext', 'callout']) if (this.overlay.props[k]) this.overlay.props[k].fontSize = Number(s.commentFontSize) || 12;
@@ -367,10 +387,15 @@ class App {
   renderToolsView() { $('#view-tools').replaceChildren(h('div', { class: 'home-wrap' }, h('div', { class: 'sec-head' }, h('h2', { class: 'sec' }, 'All tools')), balanceGrid(h('div', { class: 'home-grid' }, this.tools.groups.filter((g) => !g.hidden).map((g) => this.toolCard(g.id)))))); }
 
   // --- Documents -------------------------------------------------------------------------
-  async openDialog() { const p = await dp.openDialog({ title: 'Open PDF', multi: true }); for (const x of p) await this.openPath(x); return p.length; }
+  async openDialog() {
+    const p = await dp.openDialog({ title: 'Open', multi: true, filters: [{ name: 'PDF and images', extensions: ['pdf', ...IMAGE_EXTENSIONS] }, { name: 'PDF files', extensions: ['pdf'] }, { name: 'Images', extensions: IMAGE_EXTENSIONS }] });
+    for (const x of p) await this.openPath(x);
+    return p.length;
+  }
   async openPath(path) {
-    const existing = this.docs.find((d) => d.path && d.path.toLowerCase() === path.toLowerCase());
+    const existing = this.docs.find((d) => (d.path || d.image?.path) && (d.path || d.image.path).toLowerCase() === path.toLowerCase());
     if (existing) { this.activate(existing); return existing; }
+    if (IMAGE_FILE.test(path)) return this.openImage(path);
     try {
       const bytes = await dp.readFile(path);
       const d = await this.addDoc(new Doc({ name: path.split(/[\\/]/).pop(), path, bytes }));
@@ -382,6 +407,39 @@ class App {
       return d;
     } catch (e) { this.openError(e, path); return null; }
   }
+  /**
+   * Opens an image (PNG, JPEG, WebP, TIFF, GIF, BMP) like a PDF: one page per image, text is recognized right away.
+   * "Save" writes the image again in its format and resolution; "Save as" also offers PDF.
+   */
+  async openImage(path) {
+    try {
+      const name = path.split(/[\\/]/).pop();
+      const r = await busy(`${name} is opening`, async () => imageFileToPdf(await dp.readFile(path), name, path));
+      const d = await this.addDoc(new Doc({ name, bytes: r.bytes }), { fromImage: true, image: { path, ...r.source } });
+      if (d) {
+        await dp.recentAdd(path);
+        dp.recentGet().then((l) => { const x = l.find((y) => y.path.toLowerCase() === path.toLowerCase()); if (x?.exists && !x.thumb) this.thumbLater(path); }).catch(() => {});
+      }
+      return d;
+    } catch (e) { errToast(e); return null; }
+  }
+  /** Saves an opened image as an image again (all pages: one file per page, or one TIFF). */
+  async writeImage(d, p, format) {
+    this.editor.commitInput();
+    try {
+      const files = await busy('Saving image', () => documentToImages(d, d.image, format));
+      const info = FORMAT_INFO[format];
+      const names = files.map((_, k) => (k === 0 ? p : p.replace(/(\.[^.\\/]+)?$/, (ext) => `_P${String(k + 1).padStart(3, '0')}${ext || `.${info.ext}`}`)));
+      for (let k = 0; k < files.length; k++) await dp.writeFile(names[k], files[k]);
+      d.image = { ...d.image, path: p, format, keepOriginal: false };
+      d.name = p.split(/[\\/]/).pop(); d.path = null; d.saved = d.bytes; d.dirty = false; d.emit('dirty');
+      await dp.recentAdd(p);
+      this.renderTabs();
+      toast(files.length > 1 ? `Saved as ${files.length} images (one per page). Save as PDF to keep all pages in one file.` : 'Saved', 'ok');
+      this.thumbLater(p);
+      return true;
+    } catch (e) { errToast(e); return false; }
+  }
   openError(e, name) {
     if (e?.name === 'InvalidPDFException') toast(`"${name.split(/[\\/]/).pop()}" is not a valid PDF file or is damaged.`, 'err');
     else if (e?.name === 'PasswordException' || /destroy|Worker was/.test(e?.message || '')) toast('Opening cancelled.');
@@ -391,6 +449,8 @@ class App {
     try { return await this.addDoc(new Doc({ name, bytes, unsaved: o.unsaved }), o); } catch (e) { this.openError(e, name); return null; }
   }
   async addDoc(doc, o = {}) {
+    // Opened image: where it came from and how to save it again ({ path, format, pages: [{ width, height, dpi }] }).
+    if (o.image) doc.image = o.image;
     await busy(`${doc.name} is opening`, () => doc.load());
     doc.on((type, data) => this.onDocEvent(doc, type, data));
     this.docs.push(doc);
@@ -412,7 +472,28 @@ class App {
     const pages = await scannedPages(doc);
     if (!pages.length || !this.docs.includes(doc)) return;
     doc.scanned = true;
-    if (auto && this.doc === doc) { await this.tools.recognizeText([...Array(doc.numPages).keys()], { quiet: true, skipCheck: !!o.fromImage }); return; }
+    if (auto && this.doc === doc) {
+      // A photographed sheet is looked for first: the note offers to straighten it, so the messages about the
+      // recognized text and a skewed page are not needed then.
+      if (o.photo || /^(jpeg|webp)$/.test(doc.image?.format || '')) await this.offerStraighten(doc).catch((e) => console.warn('Photographed sheet', e));
+      const before = doc.undoStack.length;
+      await this.tools.recognizeText([...Array(doc.numPages).keys()], { quiet: true, skipCheck: !!o.fromImage, silent: !!doc.sheet });
+      // An opened image is unchanged after reading its text: closing it does not ask to save.
+      if (doc.image && doc.undoStack.length === before + 1) { doc.undoStack.pop(); doc.saved = doc.bytes; doc.touched = new Set(); doc.dirty = false; doc.emit('dirty'); }
+      return;
+    }
+    if (this.doc === doc) this.renderBanner();
+  }
+  /**
+   * A photo (JPEG, HEIC, WebP) that shows a sheet at an angle, in perspective or with the table around it: a note offers
+   * to straighten it (doc.sheet: its corners from 0 to 1 of the page).
+   */
+  async offerStraighten(doc) {
+    if (doc.numPages !== 1 || this.doc !== doc) return;
+    const { img } = await this.tools.photoOf(0);
+    const q = photoSheet(img);
+    if (!q || !this.docs.includes(doc)) return;
+    doc.sheet = q.map(([x, y]) => [x / img.width, y / img.height]);
     if (this.doc === doc) this.renderBanner();
   }
   onDocEvent(doc, type, data) {
@@ -435,7 +516,7 @@ class App {
     }
   }
   activate(doc) {
-    if (this.doc && this.doc !== doc) { this.editor.disable(); this.organizer.hide(); if (this.tools.group) this.tools.closeGroup(); this.overlay.setTool('select'); this.find.close(); this.fieldDetect.cancel(); this.closeFloats(); }
+    if (this.doc && this.doc !== doc) { this.editor.disable(); this.original.reset(); this.organizer.hide(); if (this.tools.group) this.tools.closeGroup(); this.overlay.setTool('select'); this.find.close(); this.fieldDetect.cancel(); this.closeFloats(); }
     this.doc = doc;
     this.setView('doc');
     this.viewer.attach(doc);
@@ -460,6 +541,7 @@ class App {
     const msg = !d ? null : d.signed ? ['info', 'This document is digitally signed.', 'Validate signatures', () => this.panels.show('signatures')]
       : d.restricted ? ['', 'This document is restricted by permissions.', 'Unlock', () => d.allowEdit()]
         : d.xfa ? ['info', 'This document is an XFA form. Convert it into normal pages and form fields to fill it in and save it here.', 'Convert form', () => this.tools.convertXfaDialog()]
+        : d.sheet ? ['info', 'This photo shows a sheet at an angle. Straighten it so that it reads and edits like a scan.', 'Straighten...', () => this.tools.perspectiveDialog(d.sheet), 'Not now', () => { d.sheet = null; this.renderBanner(); }]
         : d.scanned && !d.ocrOffered ? ['info', 'This document appears to be scanned. Recognize text to search, copy and edit it.', 'Recognize text', () => this.tools.recognizeText([...Array(d.numPages).keys()]), 'Not now', () => { d.ocrOffered = true; this.renderBanner(); }]
         : d.hasJS && !this.policy.allowJavaScript ? ['info', 'This document contains JavaScript. For security reasons it is not run.']
           : d.hasJS && !this.settings.jsEnabled ? ['info', 'This document contains JavaScript. JavaScript is turned off in Preferences.', 'Preferences', () => this.preferences('js')] : null;
@@ -485,7 +567,7 @@ class App {
     if (d.path) { this.closed = this.closed.filter((p) => p !== d.path); this.closed.push(d.path); }
     this.autosave?.drop(d).catch(() => {});
     if (this.doc === d) {
-      this.editor.disable(); this.organizer.hide(); this.fieldDetect.cancel(); this.closeFloats(); if (this.tools.group) this.tools.closeGroup();
+      this.editor.disable(); this.original.reset(); this.organizer.hide(); this.fieldDetect.cancel(); this.closeFloats(); if (this.tools.group) this.tools.closeGroup();
       this.viewer.doc = null; this.viewer.clear(); this.doc = null;
       if (this.docs.length) this.activate(this.docs[Math.min(i, this.docs.length - 1)]); else this.showHome();
     } else this.renderTabs();
@@ -500,10 +582,23 @@ class App {
     await dp.closeOk();
   }
   async save(d = this.doc) {
+    // An opened image is saved into its own file; GIF, BMP and HEIC, which DocPilot cannot write, under a new name, and
+    // a straightened photo too (the photo itself stays).
+    if (!d.path && d.image?.path && writesBack(d.image.path) && !d.image.keepOriginal) return this.writeImage(d, d.image.path, saveFormatOf(d.image.path));
     if (!d.path) return this.saveAs(d);
     return this.writeDoc(d, d.path);
   }
   async saveAs(d = this.doc) {
+    if (d.image) {
+      // Opened image: as an image again (same format) or as a PDF (keeps the recognized text and all pages).
+      const fmt = saveFormatOf(d.image.path);
+      const info = FORMAT_INFO[fmt];
+      const base = d.image.path.replace(/\.[^.\\/]+$/, '') + (d.image.keepOriginal ? '-straightened' : '');
+      const p = await dp.saveDialog({ title: 'Save as', defaultPath: `${base}.${/\.(jpe?g|tiff?)$/i.test(d.image.path) && fmt !== 'png' ? d.image.path.split('.').pop() : info.ext}`, filters: [{ name: info.name, extensions: fmt === 'jpeg' ? ['jpg', 'jpeg'] : fmt === 'tiff' ? ['tif', 'tiff'] : [info.ext] }, { name: 'PDF file', extensions: ['pdf'] }, ...Object.entries(FORMAT_INFO).filter(([k]) => k !== fmt).map(([, v]) => ({ name: v.name, extensions: [v.ext] }))] });
+      if (!p) return false;
+      if (/\.pdf$/i.test(p)) { const ok = await this.writeDoc(d, p); if (ok) d.image = null; return ok; }
+      return this.writeImage(d, p, saveFormatOf(p));
+    }
     const p = await dp.saveDialog({ title: 'Save as', defaultPath: d.suggestedPath() });
     if (!p) return false;
     return this.writeDoc(d, p);
@@ -549,7 +644,7 @@ class App {
       export: () => T.exportAs(arg), 'export-images': () => T.exportImages(), undo: () => this.undoRedo('undo'), redo: () => this.undoRedo('redo'), delete: () => this.deleteSelected(), 'select-all': () => this.selectAllText(), deselect: () => { window.getSelection().removeAllRanges(); this.overlay.select(null); },
       find: () => this.find.open(), replace: () => this.find.open({ replace: true }), 'find-advanced': () => this.panels.show('search'), tool: () => T.selectTool(arg), 'tool-group': () => T.openGroup(arg), 'tool-edit': () => T.openGroup('edit'), 'tool-organize': () => T.openGroup('organize'), 'tool-compress': () => T.compress(), 'tool-pdfa': () => T.pdfa(), 'tool-encrypt': () => T.encryptDialog(), 'tool-digital-sign': () => T.openGroup('certs'), 'sign-setup': () => T.signSetup('signature'), panel: () => this.panels.show(arg),
       'view-rotate': () => v.rotateView(arg), 'first-page': () => v.goto(0), 'prev-page': () => v.prev(), 'next-page': () => v.next(), 'last-page': () => v.goto(d.numPages - 1), 'goto-page': () => this.gotoDialog(), 'nav-back': () => v.back(), 'nav-forward': () => v.forward(), layout: () => v.setLayout(arg), 'zoom-in': () => v.zoomStep(1), 'zoom-out': () => v.zoomStep(-1), zoom: () => v.setZoom(arg),
-      'toggle-rulers': () => this.toggleRulers(), 'toggle-grid': () => this.toggleGrid(), 'toggle-right': () => (this.panels.current ? this.panels.hide() : this.panels.show('thumbs')), 'toggle-left': () => { $('#left-panel').classList.toggle('collapsed'); v.scheduleRender(); }, 'reading-mode': () => document.body.classList.toggle('reading'), fullscreen: () => this.presentation(), speak: () => this.speak(arg),
+      'show-original': () => this.original.toggle(), 'toggle-rulers': () => this.toggleRulers(), 'toggle-grid': () => this.toggleGrid(), 'toggle-right': () => (this.panels.current ? this.panels.hide() : this.panels.show('thumbs')), 'toggle-left': () => { $('#left-panel').classList.toggle('collapsed'); v.scheduleRender(); }, 'reading-mode': () => document.body.classList.toggle('reading'), fullscreen: () => this.presentation(), speak: () => this.speak(arg),
     };
     if (cmds[cmd]) await cmds[cmd](); else console.warn('Unknown command', cmd);
   }
@@ -645,7 +740,7 @@ class App {
     await messageBox('About DocPilot', h('div', { style: { textAlign: 'center' } }, h('img', { src: 'assets/logo.svg', alt: '', style: { height: '64px', margin: '8px 0 14px' } }), h('div', {}, `Version ${await dp.version()}`), h('p', { style: { color: 'var(--ink2)' } }, 'Includes PDF.js, pdf-lib, Tesseract OCR and node-forge under their respective open-source licenses.')));
   }
   async shortcuts() {
-    const list = [['Ctrl+O', 'Open'], ['Ctrl+Shift+P', 'Search commands'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+S', 'Save'], ['Ctrl+P', 'Print'], ['Ctrl+F', 'Find'], ['Ctrl+Shift+H', 'Find and replace'], ['Ctrl+Z / Y', 'Undo / Redo'], ['Ctrl+Plus / Minus', 'Zoom'], ['Ctrl+0 / 1 / 2', 'Page / 100% / Width'], ['V', 'Select'], ['H', 'Hand'], ['Z', 'Marquee zoom'], ['S', 'Sticky note'], ['U', 'Highlight'], ['N', 'Pencil'], ['X', 'Text box'], ['R', 'Rectangle'], ['Arrow keys, Page Up/Down', 'Navigation'], ['Del', 'Delete selection'], ['Esc', 'Cancel tool']];
+    const list = [['Ctrl+O', 'Open'], ['Ctrl+Shift+P', 'Search commands'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+S', 'Save'], ['Ctrl+P', 'Print'], ['Ctrl+F', 'Find'], ['Ctrl+Shift+H', 'Find and replace'], ['Ctrl+Z / Y', 'Undo / Redo'], ['Ctrl+Shift+O', 'Show original (as opened)'],['Ctrl+Plus / Minus', 'Zoom'], ['Ctrl+0 / 1 / 2', 'Page / 100% / Width'], ['V', 'Select'], ['H', 'Hand'], ['Z', 'Marquee zoom'], ['S', 'Sticky note'], ['U', 'Highlight'], ['N', 'Pencil'], ['X', 'Text box'], ['R', 'Rectangle'], ['Arrow keys, Page Up/Down', 'Navigation'], ['Del', 'Delete selection'], ['Esc', 'Cancel tool']];
     await messageBox('Keyboard shortcuts', h('table', { class: 'tbl' }, list.map(([a, b]) => h('tr', {}, h('th', {}, a), h('td', {}, b)))));
   }
 
@@ -773,8 +868,10 @@ class App {
         if (/\.pdf$/i.test(f.name)) {
           if (p) await this.openPath(p);
           else await this.openBytes(new Uint8Array(await f.arrayBuffer()), f.name);
-        } else if (p && /\.(png|jpe?g|gif|bmp|webp)$/i.test(f.name)) {
-          // Dropping an image (e.g. a photographed invoice): becomes a PDF, and the text is recognized.
+        } else if (p && IMAGE_FILE.test(f.name)) {
+          // Dropping an image (e.g. a photographed invoice): opens like a PDF, and the text is recognized.
+          await this.openPath(p);
+        } else if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(f.name)) {
           try {
             const bytes = await busy('Creating PDF', () => fileToPdf(p));
             await this.openBytes(bytes, `${f.name.replace(/\.[^.]+$/, '')}.pdf`, { unsaved: true, fromImage: true });

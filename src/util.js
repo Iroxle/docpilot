@@ -73,7 +73,7 @@ function toastRoot() {
 export function toast(msg, type = '') {
   const t = h('div', { class: `toast ${type}`, role: 'status' }, msg);
   toastRoot().append(t);
-  setTimeout(() => t.remove(), type === 'err' ? 7000 : 3200);
+  setTimeout(() => t.remove(), type === 'err' || type === 'warn' ? 7000 : 3200);
 }
 export const errToast = (e) => { console.error(e); toast(e && e.message ? e.message : String(e), 'err'); };
 

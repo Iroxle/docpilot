@@ -195,4 +195,7 @@ async function scan(out) {
 const BUNDLE = /\.(app|bundle|framework|plugin|kext|prefPane|appex|xpc|pkg|mpkg|workflow|action|saver|qlgenerator|mdimporter)\/?$/i;
 const isBundle = (p) => BUNDLE.test(p) || fs.existsSync(path.join(p, 'Contents', 'Info.plist'));
 
-module.exports = { policy, FONT_DIRS, fontFile, NORMAL_DOTM, SRGB_ICC, officeAvailable, officeToPdf, scan, isBundle };
+/** HEIC and HEIF photos to PNG with macOS's own sips (turned upright as recorded). */
+function heicToPng(input, out) { return run('/usr/bin/sips', ['-s', 'format', 'png', input, '--out', out], 60000); }
+
+module.exports = { policy, FONT_DIRS, fontFile, NORMAL_DOTM, SRGB_ICC, officeAvailable, officeToPdf, scan, isBundle, heicToPng };

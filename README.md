@@ -46,6 +46,17 @@ For IT departments there is an MSI for silent, machine-wide installation. JavaSc
 <details>
 <summary><strong>Recent changes</strong></summary>
 
+- **2026-11-29 (1.3.0):** Open and save images like PDFs (PNG, JPEG, TIFF, WebP, GIF, BMP and HEIC photos from an iPhone); their text is recognized right away.
+- **2026-11-29 (1.3.0):** Text in images: the font is found among all installed fonts, with the three best ones to choose from and a preview.
+- **2026-11-29 (1.3.0):** Changed text in images leaves no patches: gradients, stripes and photos continue behind it; larger text wraps before other content.
+- **2026-11-29 (1.3.0):** Very large headings, text with a shadow or an outline and photos of a sheet lying at an angle are read and can be edited.
+- **2026-11-29 (1.3.0):** Show original: the document as it was opened, with the changed spots framed (Ctrl+Shift+O).
+- **2026-11-29 (1.3.0):** 12 free fonts come with DocPilot; the most similar font is used when the original one is not installed.
+- **2026-11-29 (1.3.0):** Optional AI package (about 56 MB, runs offline): reads difficult text and rebuilds the background of photos.
+
+<details>
+<summary><strong>Older</strong></summary>
+
 - **2026-11-27 (1.2.0):** New look: tabs in the title bar with the menu and a search field for all tools and commands.
 - **2026-11-27 (1.2.0):** New home page: recent files as pictures of their first page; colored tools with a search in the tools pane.
 - **2026-11-27 (1.2.0):** Edit PDF: the text field shows bold and regular parts and columns exactly as they are set; edited text no longer disappears.
@@ -56,10 +67,6 @@ For IT departments there is an MSI for silent, machine-wide installation. JavaSc
 - **2026-11-27 (1.2.0):** Change or remove header, footer, watermark and background; print several pages per sheet and booklets.
 - **2026-11-27 (1.2.0):** Print production: grayscale, hairlines, printer marks, page boxes; export all images and Markdown.
 - **2026-11-27 (1.2.0):** Measure tools snap to lines and points; search commands; reopen closed tab; recovery after a crash.
-
-<details>
-<summary><strong>Older</strong></summary>
-
 - **2026-11-26 (1.1.0):** DocPilot for Mac: disk images for Apple silicon and Intel Macs, with the same features as on Windows.
 - **2026-11-26 (1.1.0):** Forms format and calculate without JavaScript; field properties, date and image fields, XFDF/FDF/XML/CSV data.
 - **2026-11-26 (1.1.0):** Saving appends the changes: signed documents can be filled in and signed again; certify; PDF/A check and conversion.
@@ -107,14 +114,14 @@ DocPilot is a program for Windows and macOS for working with PDF files. The inte
 | View | Zoom, page layouts, rotate, reading mode, full screen, rulers, grid, find, read out loud |
 | Find and replace | Replace text in the whole document, including recognized text in scans; "Replace all" as a single undo step |
 | Comment | Highlight, sticky notes, text boxes, shapes, drawing, stamps, replies, XFDF |
-| Edit | Change, move and add text directly, move and resize images, header & footer, watermark, Bates |
-| Fonts | All fonts like in Word (including Office cloud fonts such as Aptos), default font from Word |
+| Edit | Change, move and add text directly, move and resize images, header & footer, watermark, Bates, show the original with the changed spots framed |
+| Fonts | All fonts like in Word (including Office cloud fonts such as Aptos), default font from Word, 12 free fonts included, most similar font when the original is missing |
 | Pages | Move, rotate, delete, insert, extract, split, combine |
 | Forms | Fill in, create fields or have them detected automatically, export/import data; JavaScript in forms is blocked |
 | Fill and sign | Fill in and sign, digital ID, sign digitally and validate |
 | Protect | Password (AES-256), permissions, redact, sanitize |
 | Convert | Export to Word, Excel, PowerPoint (tables as real tables, numbers and dates as values), image, HTML, text. PDF from images, Office files, scanner |
-| Scans | Offline text recognition (DE, EN, FR, IT), automatic detection of scanned documents, read and straighten skewed scans, edit recognized text in the image, paste screenshots with Ctrl+V |
+| Scans and images | Offline text recognition (DE, EN, FR, IT), automatic detection of scanned documents, read and straighten skewed scans and phone photos, edit recognized text in the image in its own font (also with a shadow or an outline), open and save images (PNG, JPEG, TIFF, HEIC and more) like PDFs, paste screenshots with Ctrl+V, optional AI package |
 | More | Compress, compare, measure, PDF/A, light or dark appearance |
 
 The complete list, including all known limitations, is in **[FEATURES.md](FEATURES.md)**. What is new in each version is listed in **[CHANGELOG.md](CHANGELOG.md)**.
@@ -186,6 +193,9 @@ All versions and their checksums (`SHA256SUMS.txt`) are on the [releases page](h
 | [node-forge](https://github.com/digitalbazaar/forge) | Digital signatures (PKCS#7) | BSD/GPL (BSD chosen) |
 | docx, ExcelJS, PptxGenJS, mammoth | Office export and import | MIT / BSD |
 | electron-builder (NSIS, WiX, DMG) | Setup, MSI, portable and Mac builds | MIT |
+| 12 font families from [Google Fonts](https://fonts.google.com/) | Fonts that come with DocPilot (Montserrat, Roboto, Open Sans and others) | SIL OFL 1.1 |
+
+The optional AI package is not part of DocPilot: it is downloaded only on request, in Preferences, from the original sources ([PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) PP-OCRv5, Apache 2.0; [MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN), MIT; [ONNX Runtime Web](https://onnxruntime.ai/), MIT), and its folder holds their license texts.
 
 Components with an AGPL license were deliberately avoided. The full list of included open-source components and their license texts is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -193,8 +203,10 @@ Components with an AGPL license were deliberately avoided. The full list of incl
 
 ```
 electron/        Main process: window, menu, file access, printing, Office conversion
-  fonts.js       Font catalog like Word, default font from Normal.dotm
-  mac.js         macOS: Office conversion, scanner, font folders
+  fonts.js       Font catalog like Word, default font from Normal.dotm, the bundled fonts
+  fontshape.js   Shape fingerprints of the installed fonts, for recognizing fonts in images
+  aipack.js      Optional AI package: download, check, install, remove (file list in ai-files.js)
+  mac.js         macOS: Office conversion, scanner, font folders, HEIC photos
 src/             User interface
   main.js        App: tabs, home page, commands
   viewer.js      Page rendering
@@ -205,12 +217,18 @@ src/             User interface
   fonts.js       Fonts for input and preview
   fontpicker.js  Font picker like Word
   scan.js        Text recognition, scan detection, editing recognized text in images
+  fontmatch.js   Recognizing the font of text in images
+  imagefile.js   Opening and saving images (PNG, JPEG, TIFF, WebP, GIF, BMP, HEIC)
+  original.js    Show original: the document as it was opened, changed spots framed
+  ai.js          Optional AI package: reading text lines, filling the background of photos
   tools.js       All tool groups
   panels.js      Sidebars
   prefs.js       Preferences (Ctrl+K), including the appearance (light, dark, same as the system)
   styles.css     Look; all interface colors as variables (dark: only different values)
   pdf/           PDF core: page operations, content stream, comments, signatures,
-                 removing text from images (inpaint.js), analysis of
+                 removing text from images and continuing the background (inpaint.js),
+                 shadow and outline of text in images (effects.js), free space around
+                 a paragraph (space.js), changed spots (changes.js), TIFF (tiff.js), analysis of
                  recognized text: bullets, punctuation, paragraphs (ocrlayout.js),
                  replacing within a paragraph including rewrap (replace.js), detecting
                  form positions from lines, boxes and circles (formdetect.js), detecting
@@ -218,7 +236,7 @@ src/             User interface
 scripts/         Build, icons (npm run icons), third-party notices (npm run notices), release notes,
                  Mac scanner helper (mac/scan.swift)
 tests/           Automated tests (app and PDF core)
-assets/          Logo and icons
+assets/          Logo, icons and the bundled fonts (fonts/, each family with its license)
 docs/            Screenshots and images for this README
 .github/         Release workflow and pull request template
 ```
@@ -235,13 +253,15 @@ npm ci
 |---|---|
 | `npm start` | Build and start the app |
 | `npm run build` | Build only the user interface to `dist/renderer` |
-| `npm run test:core` | PDF core tests (25 tests, about 1 minute) |
-| `npm test` | App tests in the real Electron app (50 flows, about 23 minutes) |
+| `npm run test:core` | PDF core tests (64 tests, less than a minute) |
+| `npm test` | App tests in the real Electron app (80 flows, about 20 minutes) |
 | `npm run dist` | Build the setup, MSI and portable version to `release/` |
 | `npm run dist:msi` | Build only the MSI |
 | `npm run dist:mac` | Build the Mac disk images to `release/` (only on a Mac with the Xcode command line tools) |
 | `npm run icons` | Create the app icons from `assets/emblem.svg` |
 | `npm run notices` | Regenerate `THIRD_PARTY_NOTICES.md` after dependency updates |
+| `npm run bench:ocr` | Measure text recognition and the editing of text in images with the test collection (report in `bench-out/`) |
+| `npm run ai:fetch` | Download the optional AI package for development into `ai-models/` |
 | `npm run lint` | Check the code |
 
 Individual app tests can be run with a name filter, for example `node tests/run.js "Text over text"`.

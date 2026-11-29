@@ -1,7 +1,7 @@
 {
   "name": "docpilot",
   "productName": "DocPilot",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "DocPilot - view, edit, comment on and sign PDFs",
   "author": "Iroxle",
   "private": true,
@@ -17,7 +17,9 @@
     "dist:mac": "npm run build && node scripts/mac-helper.js && electron-builder --mac --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false",
     "release-notes": "node scripts/release-notes.js",
     "test:core": "node tests/run-core.js",
-    "notices": "node scripts/notices.js"
+    "notices": "node scripts/notices.js",
+    "bench:ocr": "npm run build && node tests/ocr-bench.js",
+    "ai:fetch": "node scripts/fetch-ai.js"
   },
   "devDependencies": {
     "@cantoo/fontkit": "2.0.12",
@@ -33,13 +35,14 @@
     "eslint": "10.14.0",
     "exceljs": "4.4.0",
     "globals": "17.14.0",
+    "jszip": "3.10.2",
     "mammoth": "1.13.0",
     "node-forge": "1.4.3",
+    "onnxruntime-web": "1.31.1",
     "pdfjs-dist": "6.5.438",
     "playwright-core": "1.65.0",
     "pptxgenjs": "4.0.1",
-    "tesseract.js": "7.0.0",
-    "jszip": "3.10.2"
+    "tesseract.js": "7.0.0"
   },
   "build": {
     "appId": "com.docpilot.app",
@@ -52,6 +55,7 @@
       "electron/**/*",
       "dist/renderer/**/*",
       "assets/**/*",
+      "!assets/fonts/**",
       "package.json",
       "!dist/tests/**",
       "!dist/shots/**"
@@ -90,12 +94,66 @@
         "LICENSE",
         "THIRD_PARTY_NOTICES.md"
       ],
+      "extraResources": [
+        {
+          "from": "assets/fonts",
+          "to": "fonts"
+        }
+      ],
       "fileAssociations": [
         {
           "ext": "pdf",
           "name": "DocPilot.PDF",
           "description": "PDF document",
           "icon": "assets/icon.ico",
+          "role": "Editor"
+        },
+        {
+          "ext": "png",
+          "name": "DocPilot.PNG",
+          "description": "PNG image",
+          "role": "Editor"
+        },
+        {
+          "ext": "jpg",
+          "name": "DocPilot.JPG",
+          "description": "JPEG image",
+          "role": "Editor"
+        },
+        {
+          "ext": "jpeg",
+          "name": "DocPilot.JPEG",
+          "description": "JPEG image",
+          "role": "Editor"
+        },
+        {
+          "ext": "webp",
+          "name": "DocPilot.WEBP",
+          "description": "WebP image",
+          "role": "Editor"
+        },
+        {
+          "ext": "tif",
+          "name": "DocPilot.TIF",
+          "description": "TIFF image",
+          "role": "Editor"
+        },
+        {
+          "ext": "tiff",
+          "name": "DocPilot.TIFF",
+          "description": "TIFF image",
+          "role": "Editor"
+        },
+        {
+          "ext": "heic",
+          "name": "DocPilot.HEIC",
+          "description": "HEIC photo",
+          "role": "Editor"
+        },
+        {
+          "ext": "heif",
+          "name": "DocPilot.HEIF",
+          "description": "HEIF photo",
           "role": "Editor"
         }
       ]
@@ -153,6 +211,10 @@
           "from": "build/mac/docpilot-scan",
           "to": "docpilot-scan"
         },
+        {
+          "from": "assets/fonts",
+          "to": "fonts"
+        },
         "LICENSE",
         "THIRD_PARTY_NOTICES.md"
       ],
@@ -161,6 +223,21 @@
           "ext": "pdf",
           "name": "PDF document",
           "role": "Editor"
+        },
+        {
+          "ext": [
+            "png",
+            "jpg",
+            "jpeg",
+            "webp",
+            "tif",
+            "tiff",
+            "heic",
+            "heif"
+          ],
+          "name": "Image",
+          "role": "Editor",
+          "rank": "Alternate"
         }
       ]
     },

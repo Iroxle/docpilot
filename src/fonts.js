@@ -22,6 +22,12 @@ export function loadFonts() {
 }
 
 export const allFamilies = () => state.families;
+/** Fingerprints of all faces (letter widths, proportions, weight, slant) for recognizing fonts in images; loaded once. */
+let shapes = null;
+export function fontShapes() {
+  if (!shapes) shapes = (async () => { await loadFonts(); try { return await window.dp.fontShapes(); } catch { shapes = null; return null; } })();
+  return shapes;
+}
 export const familyInfo = (name) => state.byName.get(String(name || '').toLowerCase()) || null;
 const usable = (name) => { const f = familyInfo(name); return f && f.embeddable ? f.name : null; };
 
@@ -45,32 +51,77 @@ export function themeFonts() {
 
 const STYLE_WORDS = /(bold|italic|oblique|regular|roman|book|light|medium|semibold|demibold|black|heavy|condensed|narrow|mt|ps|psmt|std|pro)$/;
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const FAMILY_RULES = [[/arial|helvet/i, 'Arial'], [/times/i, 'Times New Roman'], [/courier/i, 'Courier New'], [/calibri|carlito/i, 'Calibri'], [/verdana/i, 'Verdana'], [/tahoma/i, 'Tahoma'], [/georgia/i, 'Georgia'], [/segoe/i, 'Segoe UI']];
 /**
- * Maps the font name from the PDF (e.g. "ABCDEF+Aptos-Bold", "TimesNewRomanPSMT", "Calibri,Bold")
- * to an installed font. Otherwise a similar standard font.
+ * Most similar font for a font that is not installed, by its name: the first of the candidates that is installed
+ * (the fonts DocPilot brings are always there). Widely used commercial fonts get the free font closest to them.
  */
-export function mapFamily(baseFont) {
+const FAMILY_RULES = [
+  [/arial|helvet|liberation ?sans|nimbus ?sans|arimo/i, ['Arial', 'Roboto']],
+  [/times|liberation ?serif|nimbus ?rom|tinos/i, ['Times New Roman', 'Merriweather']],
+  [/courier|liberation ?mono|nimbus ?mono|cousine/i, ['Courier New']],
+  [/calibri|carlito/i, ['Calibri', 'Open Sans']],
+  [/cambria|caladea/i, ['Cambria', 'Merriweather']],
+  [/verdana/i, ['Verdana', 'Open Sans']], [/tahoma/i, ['Tahoma', 'Open Sans']], [/georgia/i, ['Georgia', 'Merriweather']],
+  [/segoe ?script|brush|pacifico|lobster|great ?vibes|dancing/i, ['Dancing Script']],
+  [/segoe/i, ['Segoe UI', 'Open Sans']],
+  [/aptos/i, ['Aptos', 'Roboto']],
+  [/gotham|proxima|montserrat|metropolis/i, ['Montserrat']],
+  [/futura|avenir|century ?gothic|poppins|gilroy|sofia ?pro|circular|product ?sans/i, ['Poppins']],
+  [/didot|bodoni|playfair|walbaum/i, ['Playfair Display']],
+  [/frutiger|myriad|open ?sans|source ?sans|noto ?sans|droid ?sans/i, ['Open Sans']],
+  [/\bdin\b|dinpro|dinnext|bahnschrift|roboto|sf ?pro|sanfrancisco|\binter\b/i, ['Roboto']],
+  [/brandon|raleway|josefin|museo ?sans/i, ['Raleway']],
+  [/bebas/i, ['Bebas Neue']],
+  [/oswald|league ?gothic|alternate ?gothic|knockout|gothic.?cond/i, ['Oswald']],
+  [/nunito|vag ?rounded|arial ?rounded|quicksand|varela/i, ['Nunito']],
+  [/merriweather|charter|droid ?serif|noto ?serif|pt ?serif/i, ['Merriweather']],
+  [/lato|corbel|lucida ?sans|candara/i, ['Lato']],
+  [/garamond|minion|caslon|sabon|palatino|antiqua|baskerville|bembo|janson/i, ['Times New Roman', 'Merriweather']],
+];
+/** The installed font that a font name from the PDF stands for (same name, or the name starts with it), or null. */
+function installedFamily(baseFont) {
   const base = String(baseFont || '').replace(/^[A-Z]{6}\+/, '').split(/[-,]/)[0];
   let n = norm(base);
-  if (n && state.families.length) {
-    for (let i = 0; i < 4 && n; i++) {
-      const exact = state.families.find((f) => f.embeddable && norm(f.name) === n);
-      if (exact) return exact.name;
-      const next = n.replace(STYLE_WORDS, '');
-      if (next === n) break;
-      n = next;
-    }
-    // Longest installed name that the PDF name starts with (e.g. "arialnarrow..." before "arial").
-    let best = null;
-    for (const f of state.families) {
-      const k = norm(f.name);
-      if (f.embeddable && k.length >= 4 && norm(base).startsWith(k) && (!best || k.length > norm(best.name).length)) best = f;
-    }
-    if (best) return best.name;
+  if (!n || !state.families.length) return null;
+  for (let i = 0; i < 4 && n; i++) {
+    const exact = state.families.find((f) => f.embeddable && norm(f.name) === n);
+    if (exact) return exact.name;
+    const next = n.replace(STYLE_WORDS, '');
+    if (next === n) break;
+    n = next;
   }
-  const rule = (FAMILY_RULES.find(([r]) => r.test(baseFont || '')) || [0, 'Arial'])[1];
-  return resolveFamily(rule) || rule;
+  // Longest installed name that the PDF name starts with (e.g. "arialnarrow..." before "arial").
+  let best = null;
+  for (const f of state.families) {
+    const k = norm(f.name);
+    if (f.embeddable && k.length >= 4 && norm(base).startsWith(k) && (!best || k.length > norm(best.name).length)) best = f;
+  }
+  return best ? best.name : null;
+}
+/**
+ * Maps the font name from the PDF (e.g. "ABCDEF+Aptos-Bold", "TimesNewRomanPSMT", "Calibri,Bold")
+ * to an installed font. Otherwise the most similar installed font.
+ */
+export function mapFamily(baseFont) {
+  const found = installedFamily(baseFont);
+  if (found) return found;
+  const names = (FAMILY_RULES.find(([r]) => r.test(baseFont || '')) || [0, ['Arial']])[1];
+  for (const n of names) { const f = resolveFamily(n); if (f) return f; }
+  return resolveFamily('Arial') || 'Arial';
+}
+/**
+ * The font of PDF text when it is not installed here: its readable name ("Gotham Book" from "ABCDEF+Gotham-Book"),
+ * or null if it is installed. The standard PDF fonts Helvetica, Times and Courier do not count: Arial, Times New Roman
+ * and Courier New have the same letter widths.
+ */
+export function missingFont(baseFont) {
+  const raw = String(baseFont || '').replace(/^[A-Z]{6}\+/, '');
+  if (!raw || !state.families.length || installedFamily(raw)) return null;
+  if (/^(helvetica|times|courier|symbol|zapfdingbats)\b/i.test(raw.replace(/[-,].*$/, ''))) return null;
+  const [fam, style = ''] = raw.split(/[-,]/);
+  const spaced = (s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/(PS)?MT$/, '').trim();
+  const st = spaced(style).replace(/^(Regular|Roman|Normal)$/i, '');
+  return `${spaced(fam)}${st ? ` ${st}` : ''}`;
 }
 
 /**

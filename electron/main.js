@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
 const { buildMenu } = require('./menu');
 const { FontCatalog, wordDefaults } = require('./fonts');
+const { fontShapes } = require('./fontshape');
 // macOS: counterparts of the Windows-specific parts (IT policy, Office, scanner, fonts).
 const mac = process.platform === 'darwin' ? require('./mac') : null;
 
@@ -71,7 +72,7 @@ const POLICY = readPolicy();
 const recentCount = () => Math.min(50, Math.max(1, Number(settings().recentCount) || 10));
 
 function pathsFromArgv(argv) {
-  return argv.slice(1).filter((a) => /\.pdf$/i.test(a) && !a.startsWith('-') && fs.existsSync(a)).map((a) => path.resolve(a));
+  return argv.slice(1).filter((a) => /\.(pdf|png|jpe?g|webp|tiff?|gif|bmp|heic|heif)$/i.test(a) && !a.startsWith('-') && fs.existsSync(a)).map((a) => path.resolve(a));
 }
 function requestOpen(paths) {
   if (!paths.length) return;
@@ -151,6 +152,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     // Appearance from Preferences. The default is light, even when Windows runs in dark mode.
     applyAppearance();
+    // Prepare the font fingerprints in the background, so the first text recognition does not wait for them.
+    setTimeout(() => shapesOnce(), 8000);
     protocol.handle('app', async (req) => {
       const rel = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, '');
       // Fonts for preview and input field: only faces from the catalog, addressed by their number.
@@ -164,6 +167,15 @@ if (!app.requestSingleInstanceLock()) {
       const tm = /^__thumb\/([0-9a-f]{24})\.jpg$/.exec(rel);
       if (tm) {
         try { return new Response(await fs.promises.readFile(thumbFile(tm[1])), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' } }); }
+        catch { return new Response('not found', { status: 404 }); }
+      }
+      // The optional AI package (models and their runtime), if it is there: in <userData>/ai, while developing in ai-models.
+      const am = /^__ai\/(.+)$/.exec(rel);
+      if (am) {
+        const dir = aiDir();
+        const f = path.normalize(path.join(dir, am[1]));
+        if (!f.startsWith(dir + path.sep)) return new Response('forbidden', { status: 403 });
+        try { return new Response(await fs.promises.readFile(f), { headers: { 'content-type': MIME[path.extname(f).toLowerCase()] || 'application/octet-stream' } }); }
         catch { return new Response('not found', { status: 404 }); }
       }
       const file = path.normalize(path.join(RENDERER_DIR, rel));
@@ -306,6 +318,22 @@ ipcMain.handle('dp:open-path', async (_e, p) => {
 // Pictures of the first page of recent files for the home page: JPEG files in <userData>/thumbs, named after the
 // file's path, served as app://docpilot/__thumb/<key>.jpg. A picture counts while the file has not changed since.
 const thumbDir = () => path.join(app.getPath('userData'), 'thumbs');
+// The optional AI package (see aipack.js): its folder, status, download and removal from Preferences.
+const aipack = require('./aipack');
+const aiDir = aipack.aiDir;
+ipcMain.handle('dp:ai-status', () => aipack.status());
+ipcMain.handle('dp:ai-install', async (e) => {
+  // Progress at most every 100 ms.
+  let last = 0;
+  try {
+    return await aipack.install((done, total) => {
+      const now = Date.now();
+      if (now - last > 100 || done === total) { last = now; if (!e.sender.isDestroyed()) e.sender.send('dp:ai-progress', done, total); }
+    });
+  } catch (err) { return { ...(await aipack.status()), error: err.message }; }
+});
+ipcMain.handle('dp:ai-cancel', () => { aipack.cancel(); });
+ipcMain.handle('dp:ai-remove', () => aipack.remove());
 const thumbKey = (p) => crypto.createHash('sha1').update(String(p).toLowerCase()).digest('hex').slice(0, 24);
 const thumbFile = (key) => path.join(thumbDir(), `${key}.jpg`);
 const dropThumbs = (list) => { for (const r of list) if (r.thumb) fs.rmSync(thumbFile(thumbKey(r.path)), { force: true }); };
@@ -355,6 +383,10 @@ ipcMain.handle('dp:font', async (_e, file) => {
 let catalog = null;
 const fontCatalog = () => (catalog || (catalog = new FontCatalog(dataFile('fonts-cache.json'))));
 ipcMain.handle('dp:fonts', async () => ({ ...(await fontCatalog().load()), word: wordDefaults() }));
+// Fingerprints of all fonts for recognizing the font of text in images (computed once, then from a cache file).
+let shapes = null;
+const shapesOnce = () => (shapes || (shapes = fontShapes(fontCatalog(), dataFile('font-shapes.json')).catch(() => { shapes = null; return { charset: '', shapes: [] }; })));
+ipcMain.handle('dp:font-shapes', () => shapesOnce());
 ipcMain.handle('dp:font-face', async (_e, id) => {
   await fontCatalog().load();
   try { const b = await fontCatalog().data(Number(id)); return b ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : null; } catch { return null; }
@@ -432,6 +464,32 @@ ipcMain.handle('dp:office-to-pdf', async (_e, input) => {
   try {
     if (mac) await mac.officeToPdf(kind, input, out, macroSecurity() === '2');
     else await runPowerShell(OFFICE_SCRIPTS[kind], { DP_IN: input, DP_OUT: out, DP_SEC: macroSecurity() });
+    const b = await fs.promises.readFile(out);
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// HEIC and HEIF photos (iPhone): decoded by the operating system, no decoder of our own. Windows uses its "HEIF Image
+// Extensions" (with "HEVC Video Extensions"), the Mac its built-in sips. The picture is turned upright as the camera
+// recorded it. Returns PNG bytes; an error with code 'NO_HEIC' when Windows lacks the extensions.
+const HEIC_SCRIPT = `Add-Type -AssemblyName PresentationCore,WindowsBase
+$ErrorActionPreference='Stop'
+try { $d=[System.Windows.Media.Imaging.BitmapDecoder]::Create([Uri]$env:DP_IN,'IgnoreColorProfile','OnLoad') } catch { Write-Output 'NO_HEIC'; exit 0 }
+$f=$d.Frames[0]; $src=[System.Windows.Media.Imaging.BitmapSource]$f
+$o=1; try { $q=$f.Metadata.GetQuery('System.Photo.Orientation'); if($q){$o=[int]$q} } catch {}
+$a=@{1=0;2=0;3=180;4=180;5=90;6=90;7=270;8=270}[$o]; $m=@(2,4,5,7) -contains $o
+if($a -or $m){ $g=New-Object System.Windows.Media.TransformGroup; if($m){$g.Children.Add((New-Object System.Windows.Media.ScaleTransform -1,1))}; if($a){$g.Children.Add((New-Object System.Windows.Media.RotateTransform $a))}; $src=New-Object System.Windows.Media.Imaging.TransformedBitmap $src,$g }
+$e=New-Object System.Windows.Media.Imaging.PngBitmapEncoder; $e.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($src))
+$s=[IO.File]::Create($env:DP_OUT); try { $e.Save($s) } finally { $s.Close() }`;
+ipcMain.handle('dp:heic-to-png', async (_e, input) => {
+  const dir = tempDir();
+  const out = path.join(dir, 'photo.png');
+  try {
+    if (mac) await mac.heicToPng(input, out);
+    else if (/NO_HEIC/.test(await runPowerShell(HEIC_SCRIPT, { DP_IN: input, DP_OUT: out }, 60000))) {
+      const e = new Error('The HEIC photo could not be read. Windows reads HEIC photos with "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store: if they are missing, install them and open the photo again.');
+      e.code = 'NO_HEIC'; throw e;
+    }
     const b = await fs.promises.readFile(out);
     return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
