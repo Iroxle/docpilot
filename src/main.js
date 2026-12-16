@@ -12,6 +12,7 @@ import { Tools } from './tools.js';
 import { h, $, $$, icon, ibtn, toast, errToast, busy, formDialog, messageBox, fmtDate, fmtSize, contextMenu, MAC, emptyState, canvasBytes } from './util.js';
 import { setMetadata } from './pdf/ops.js';
 import { openPreferences, withDefaults } from './prefs.js';
+import { Updates } from './update.js';
 import { Scripting } from './scripting.js';
 import { FormCalc } from './formcalc.js';
 import { loadFonts } from './fonts.js';
@@ -26,6 +27,8 @@ import { Autosave } from './autosave.js';
 import { openPalette } from './palette.js';
 import { listFonts, fontKind } from './pdf/docfonts.js';
 import { loadForEdit } from './pdf/ops.js';
+import { hasDesign } from './pdf/design.js';
+import { isDesign } from './recent.js';
 
 const dp = window.dp;
 
@@ -36,6 +39,10 @@ const dp = window.dp;
 const CARD_MIN = 200; const CARD_MAX = 420; const CARD_GAP = 10;
 /** The tools on the home page. */
 const HOME_TOOLS = ['edit', 'comment', 'fillsign', 'organize', 'combine', 'convert', 'create', 'ocr', 'protect', 'compress'];
+/** Templates shown on the home page (see TEMPLATES in studio/templates.js): id, name. */
+const HOME_TEMPLATES = [['flyer', 'Flyer'], ['poster', 'Poster'], ['invite', 'Invitation'], ['menu', 'Menu'], ['letter', 'Letter'], ['invoice', 'Invoice with QR-bill'], ['certificate', 'Certificate'], ['card', 'Business card'], ['label', 'Label'], ['social', 'Social media']];
+/** Formats offered on the home page for a new design (see FORMATS in studio/model.js): key, name, size, width, height. */
+const HOME_FORMATS = [['a4', 'A4', '210 × 297 mm', 210, 297], ['a5', 'A5', '148 × 210 mm', 148, 210], ['a3', 'A3', '297 × 420 mm', 297, 420], ['a6', 'A6', '105 × 148 mm', 105, 148], ['dl', 'DL card', '210 × 105 mm', 210, 105], ['card', 'Business card', '85 × 55 mm', 85, 55], ['square', 'Square', '148 × 148 mm', 148, 148]];
 /** Width in pixels of the picture of a recent file's first page (the cards are about 150 px wide on the screen). */
 const THUMB_W = 320;
 
@@ -130,6 +137,7 @@ class App {
     // "Same as Windows": follow the switch between light and dark Windows immediately.
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.applyAppearance());
     this.autosave = new Autosave(this);
+    this.updates = new Updates(this);
     const initial = await dp.ready();
     // Preference "Reopen the last open documents".
     if (this.settings.restoreDocs && !initial.length) {
@@ -137,6 +145,8 @@ class App {
     }
     for (const p of initial) await this.openPath(p);
     await this.autosave.offerRecovery().catch((e) => console.warn('Recovery', e));
+    // Note about new versions in the title bar (Preferences > General can turn it off).
+    this.updates.start();
   }
 
   enforcePolicy(s) {
@@ -307,19 +317,21 @@ class App {
       tab('home', 'Home', 'home', () => this.showHome()),
       tab('tools', 'All tools', 'tools', () => this.showTools()),
       ...this.docs.map((d) => {
-        const on = this.view === 'doc' && d === this.doc;
+        const on = d === this.current;
         return h('button', { class: `tab ${on ? 'active' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(on), title: d.path || d.name, data: { doc: d.id }, onclick: () => this.activate(d), onauxclick: (e) => { if (e.button === 1) this.closeDoc(d); }, oncontextmenu: (e) => { e.preventDefault(); this.tabMenu(e, d); } },
-          icon('file'), h('span', { class: 'name' }, d.name), d.dirty ? h('span', { class: 'dirty', title: 'Not saved' }) : null,
+          icon(d.studio ? 'draw' : 'file'), h('span', { class: 'name' }, d.name), d.dirty ? h('span', { class: 'dirty', title: 'Not saved' }) : null,
           h('span', { class: 'x', role: 'button', title: 'Close', onclick: (e) => { e.stopPropagation(); this.closeDoc(d); } }, icon('x')));
       }),
     );
-    dp.setTitle(this.view === 'doc' && this.doc ? `${this.doc.dirty ? '*' : ''}${this.doc.name}` : '');
+    dp.setTitle(this.current ? `${this.current.dirty ? '*' : ''}${this.current.name}` : '');
     this.fitTitlebar();
     $('#tabs .tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   /** Closes floating windows that belong to a position in the document (note, mini toolbar). */
   closeFloats() { document.querySelectorAll('.note-pop,.mini').forEach((n) => n.remove()); }
-  setView(v) { if (v !== 'doc') this.closeFloats(); this.view = v; $('#view-home').hidden = v !== 'home'; $('#view-tools').hidden = v !== 'tools'; $('#view-doc').hidden = v !== 'doc'; this.renderTabs(); }
+  /** The document that is shown: a PDF, or a design of DocPilot Studio. */
+  get current() { return this.view === 'doc' ? this.doc : this.view === 'studio' ? this.studio.doc : null; }
+  setView(v) { if (v !== 'doc') this.closeFloats(); if (v !== 'studio') this.studio?.leave(); this.view = v; $('#view-studio').hidden = v !== 'studio'; $('#view-home').hidden = v !== 'home'; $('#view-tools').hidden = v !== 'tools'; $('#view-doc').hidden = v !== 'doc'; this.renderTabs(); }
   showHome() { this.setView('home'); this.renderHome(); }
   showTools() { this.setView('tools'); }
   showDocView() { this.setView('doc'); }
@@ -346,14 +358,33 @@ class App {
     });
     $('#view-home').replaceChildren(h('div', { class: 'home-wrap' },
       drop,
+      head('Studio', h('span', { class: 'sec-note' }, 'Design flyers, posters, cards and letters'), h('button', { class: 'link', type: 'button', onclick: () => this.run('studio-new') }, 'New design', icon('chevR'))),
+      h('div', { class: 'home-formats' }, HOME_FORMATS.map(([k, name, size, w, hh]) => { const f = Math.min(44 / hh, 60 / w); return h('button', { class: 'st-format', type: 'button', title: `New design: ${name}, ${size}`, data: { design: k }, onclick: () => this.run('studio-new', k) }, h('span', { class: 'p' }, h('i', { style: { width: `${w * f}px`, height: `${hh * f}px` } })), h('b', {}, name), h('small', {}, size)); })),
+      head('Templates', h('button', { class: 'link', type: 'button', onclick: () => this.run('studio-template') }, 'All templates', icon('chevR'))),
+      this.templateRow(),
       head('Recent files', recent.length ? h('button', { class: 'link', type: 'button', onclick: () => this.run('recent-clear') }, 'Clear list') : null),
       recent.length ? h('div', { class: 'recent-grid' }, cards) : h('div', { class: 'recent-none' }, emptyState('file', 'No files opened yet', 'The files you open appear here with a picture of their first page.')),
       head('Tools', h('button', { class: 'link', type: 'button', onclick: () => this.showTools() }, 'All tools', icon('chevR'))),
       balanceGrid(h('div', { class: 'home-grid' }, HOME_TOOLS.map((id) => this.toolCard(id))))));
   }
+  /**
+   * The templates of Studio as tiles. Their pictures come a few seconds after start, in idle time: Studio and the fonts
+   * they use are loaded only then, so that starting DocPilot does not wait for them.
+   */
+  templateRow() {
+    const row = h('div', { class: 'home-templates' }, HOME_TEMPLATES.map(([id, name]) => h('button', { class: 'st-format tpl', type: 'button', title: `New design from the template "${name}"`, data: { template: id }, onclick: () => this.run('studio-template', id) }, h('span', { class: 'p' }, icon('draw')), h('b', {}, name))));
+    const fill = async () => {
+      if (!row.isConnected) return;
+      const s = await this.loadStudio(); await this.fontsReady;
+      for (const b of row.children) b.querySelector('.p').replaceChildren(s.templatePicture(b.dataset.template, 52));
+    };
+    if (this.studio) fill().catch(() => {}); else setTimeout(() => requestIdleCallback(() => fill().catch(() => {}), { timeout: 4000 }), 2500);
+    return row;
+  }
   /** A recent file: picture of the first page, name and when it was opened; right-click for more. */
   recentCard(r) {
     const pic = h('span', { class: 'rc-pic' }, r.thumb ? h('img', { src: r.thumb, alt: '', draggable: 'false' }) : icon(r.exists ? 'file' : 'x'));
+    const pen = r.exists && isDesign(r.path) ? h('span', { class: 'rc-pen', title: 'Made in Studio' }, icon('draw')) : null;
     const menu = (e) => {
       e.preventDefault();
       contextMenu(e.clientX, e.clientY, [
@@ -364,7 +395,7 @@ class App {
       ]);
     };
     return h('button', { class: `recent-card ${r.exists ? '' : 'missing'}`, type: 'button', title: r.path, data: { path: r.path }, onclick: () => (r.exists ? this.openPath(r.path) : toast('The file was not found.', 'err')), oncontextmenu: menu },
-      pic, h('span', { class: 'rc-name' }, r.name), h('span', { class: 'rc-meta' }, r.exists ? fmtDate(new Date(r.opened).toISOString()) : 'File not found'));
+      pic, pen, h('span', { class: 'rc-name' }, r.name), h('span', { class: 'rc-meta' }, r.exists ? fmtDate(new Date(r.opened).toISOString()) : 'File not found'));
   }
   /** Makes the picture of a recent file's first page in the background, one file after the other. */
   thumbLater(path) {
@@ -392,13 +423,21 @@ class App {
     for (const x of p) await this.openPath(x);
     return p.length;
   }
+  /** DocPilot Studio is loaded when it is needed for the first time. */
+  loadStudio() {
+    this.studioReady ||= import('./studio/studio.js').then((m) => { this.studio = new m.Studio(this); return this.studio; }).catch((e) => { this.studioReady = null; throw e; });
+    return this.studioReady;
+  }
+  /** Opens a PDF that was made in Studio as a design; null if it has none or is to be opened as a PDF. */
+  async openDesign(bytes, name, path, o) { return hasDesign(bytes) ? (await this.loadStudio()).open(bytes, name, path, o) : null; }
   async openPath(path) {
     const existing = this.docs.find((d) => (d.path || d.image?.path) && (d.path || d.image.path).toLowerCase() === path.toLowerCase());
     if (existing) { this.activate(existing); return existing; }
     if (IMAGE_FILE.test(path)) return this.openImage(path);
     try {
       const bytes = await dp.readFile(path);
-      const d = await this.addDoc(new Doc({ name: path.split(/[\\/]/).pop(), path, bytes }));
+      const name = path.split(/[\\/]/).pop();
+      const d = await this.openDesign(bytes, name, path) || await this.addDoc(new Doc({ name, path, bytes }));
       if (d) {
         await dp.recentAdd(path);
         // Picture of the first page for the home page, if there is none for this version of the file yet.
@@ -516,6 +555,7 @@ class App {
     }
   }
   activate(doc) {
+    if (doc.studio) { this.setView('studio'); this.studio.attach(doc); this.renderTabs(); return; }
     if (this.doc && this.doc !== doc) { this.editor.disable(); this.original.reset(); this.organizer.hide(); if (this.tools.group) this.tools.closeGroup(); this.overlay.setTool('select'); this.find.close(); this.fieldDetect.cancel(); this.closeFloats(); }
     this.doc = doc;
     this.setView('doc');
@@ -553,7 +593,7 @@ class App {
   }
   async confirmClose(d) {
     if (!d.dirty) return true;
-    if (d !== this.doc) this.activate(d);
+    if (d !== this.current) this.activate(d);
     const c = await messageBox('Save changes?', `Do you want to save the changes to "${d.name}"?`, ['Save', 'Don\'t save', 'Cancel']);
     if (c === 2) return false;
     if (c === 0) return this.save(d);
@@ -566,10 +606,16 @@ class App {
     this.docs.splice(i, 1);
     if (d.path) { this.closed = this.closed.filter((p) => p !== d.path); this.closed.push(d.path); }
     this.autosave?.drop(d).catch(() => {});
+    if (d.studio) {
+      const shown = this.current === d;
+      this.studio.close(d);
+      if (!shown) this.renderTabs(); else if (this.docs.length) this.activate(this.docs[Math.min(i, this.docs.length - 1)]); else this.showHome();
+      return true;
+    }
     if (this.doc === d) {
       this.editor.disable(); this.original.reset(); this.organizer.hide(); this.fieldDetect.cancel(); this.closeFloats(); if (this.tools.group) this.tools.closeGroup();
       this.viewer.doc = null; this.viewer.clear(); this.doc = null;
-      if (this.docs.length) this.activate(this.docs[Math.min(i, this.docs.length - 1)]); else this.showHome();
+      if (this.view === 'studio') this.renderTabs(); else if (this.docs.length) this.activate(this.docs[Math.min(i, this.docs.length - 1)]); else this.showHome();
     } else this.renderTabs();
     d.destroy();
     return true;
@@ -589,6 +635,10 @@ class App {
     return this.writeDoc(d, d.path);
   }
   async saveAs(d = this.doc) {
+    if (d.studio) {
+      const p = await dp.saveDialog({ title: 'Save as', defaultPath: d.suggestedPath() });
+      return p ? this.writeDoc(d, p) : false;
+    }
     if (d.image) {
       // Opened image: as an image again (same format) or as a PDF (keeps the recognized text and all pages).
       const fmt = saveFormatOf(d.image.path);
@@ -604,6 +654,9 @@ class App {
     return this.writeDoc(d, p);
   }
   async writeDoc(d, p) {
+    if (d.studio) {
+      try { await this.studio.save(d, p); this.renderTabs(); toast('Saved', 'ok'); this.thumbLater(p); return true; } catch (e) { errToast(e); return false; }
+    }
     this.editor.commitInput();
     if (!(await d.allowEdit())) return false;
     try {
@@ -620,8 +673,9 @@ class App {
     try { await this.exec(cmd, arg); } catch (e) { errToast(e); }
   }
   async exec(cmd, arg) {
-    const noDoc = { open: () => this.openDialog(), quit: () => this.requestQuit(), preferences: () => this.preferences(), about: () => this.about(), shortcuts: () => this.shortcuts(), 'show-tools': () => this.showTools(), 'recent-clear': async () => { await dp.recentRemove(null); this.renderHome(); }, 'create-from-file': () => this.tools.createFromFile(), 'create-separate': () => this.tools.createSeparate(), 'create-scan': () => this.tools.createFromScanner(), 'create-clipboard': () => this.tools.createFromClipboard(), 'create-blank': () => this.tools.createBlank(), 'tool-combine': () => this.tools.combine(), 'tool-create-id': () => this.tools.createId(), 'tab-next': () => this.tabStep(1), 'reopen-closed': () => this.reopenClosed(), 'command-palette': () => openPalette(this), 'action-wizard': () => this.tools.openGroup('actions'), 'tab-prev': () => this.tabStep(-1), 'close-all': async () => { for (const d of [...this.docs]) if (!(await this.closeDoc(d))) return; } };
+    const noDoc = { open: () => this.openDialog(), 'studio-new': async () => (await this.loadStudio()).create(arg), 'studio-template': async () => (await this.loadStudio()).fromTemplate(arg), quit: () => this.requestQuit(), preferences: () => this.preferences(), about: () => this.about(), 'check-updates': () => this.updates.check(true), shortcuts: () => this.shortcuts(), 'show-tools': () => this.showTools(), 'recent-clear': async () => { await dp.recentRemove(null); this.renderHome(); }, 'create-from-file': () => this.tools.createFromFile(), 'create-separate': () => this.tools.createSeparate(), 'create-scan': () => this.tools.createFromScanner(), 'create-clipboard': () => this.tools.createFromClipboard(), 'create-blank': () => this.tools.createBlank(), 'tool-combine': () => this.tools.combine(), 'tool-create-id': () => this.tools.createId(), 'tab-next': () => this.tabStep(1), 'reopen-closed': () => this.reopenClosed(), 'command-palette': () => openPalette(this), 'action-wizard': () => this.tools.openGroup('actions'), 'tab-prev': () => this.tabStep(-1), 'close-all': async () => { for (const d of [...this.docs]) if (!(await this.closeDoc(d))) return; } };
     if (noDoc[cmd]) { await noDoc[cmd](); return; }
+    if (this.view === 'studio' && await this.studio.command(cmd, arg)) return;
     if (cmd === 'undo' || cmd === 'redo') {
       // The input field for blocks with columns or mixed fonts keeps its own steps.
       if (editing()) {
@@ -672,7 +726,7 @@ class App {
       { label: 'Close other tabs', run: async () => { for (const x of this.docs.filter((y) => y !== d)) if (!(await this.closeDoc(x))) return; } },
     ]);
   }
-  tabStep(d) { if (!this.docs.length) return; const i = this.docs.indexOf(this.doc); this.activate(this.docs[(i + d + this.docs.length) % this.docs.length]); }
+  tabStep(d) { if (!this.docs.length) return; const i = this.docs.indexOf(this.current || this.doc); this.activate(this.docs[(i + d + this.docs.length) % this.docs.length]); }
   async undoRedo(kind) { this.editor.commitInput(); const ok = await this.doc[kind](); if (!ok) toast(kind === 'undo' ? 'Nothing to undo.' : 'Nothing to redo.'); this.overlay.select(null); this.syncToolbar(); }
   deleteSelected() { if (this.editor.on && this.editor.selected) this.editor.remove(); else if (this.overlay.selected) this.overlay.remove(this.overlay.selected); }
   selectAllText() {
@@ -734,13 +788,14 @@ class App {
       this.viewer.invalidate();
     }
     this.renderBanner();
+    if (this.settings.updateCheck === false) this.updates.hide();
     toast('Preferences saved', 'ok');
   }
   async about() {
     await messageBox('About DocPilot', h('div', { style: { textAlign: 'center' } }, h('img', { src: 'assets/logo.svg', alt: '', style: { height: '64px', margin: '8px 0 14px' } }), h('div', {}, `Version ${await dp.version()}`), h('p', { style: { color: 'var(--ink2)' } }, 'Includes PDF.js, pdf-lib, Tesseract OCR and node-forge under their respective open-source licenses.')));
   }
   async shortcuts() {
-    const list = [['Ctrl+O', 'Open'], ['Ctrl+Shift+P', 'Search commands'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+S', 'Save'], ['Ctrl+P', 'Print'], ['Ctrl+F', 'Find'], ['Ctrl+Shift+H', 'Find and replace'], ['Ctrl+Z / Y', 'Undo / Redo'], ['Ctrl+Shift+O', 'Show original (as opened)'],['Ctrl+Plus / Minus', 'Zoom'], ['Ctrl+0 / 1 / 2', 'Page / 100% / Width'], ['V', 'Select'], ['H', 'Hand'], ['Z', 'Marquee zoom'], ['S', 'Sticky note'], ['U', 'Highlight'], ['N', 'Pencil'], ['X', 'Text box'], ['R', 'Rectangle'], ['Arrow keys, Page Up/Down', 'Navigation'], ['Del', 'Delete selection'], ['Esc', 'Cancel tool']];
+    const list = [['Ctrl+O', 'Open'], ['Ctrl+N', 'New design (Studio)'], ['Ctrl+Shift+P', 'Search commands'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+S', 'Save'], ['Ctrl+P', 'Print'], ['Ctrl+F', 'Find'], ['Ctrl+Shift+H', 'Find and replace'], ['Ctrl+Z / Y', 'Undo / Redo'], ['Ctrl+Shift+O', 'Show original (as opened)'],['Ctrl+Plus / Minus', 'Zoom'], ['Ctrl+0 / 1 / 2', 'Page / 100% / Width'], ['V', 'Select'], ['H', 'Hand'], ['Z', 'Marquee zoom'], ['S', 'Sticky note'], ['U', 'Highlight'], ['N', 'Pencil'], ['X', 'Text box'], ['R', 'Rectangle'], ['Arrow keys, Page Up/Down', 'Navigation'], ['Del', 'Delete selection'], ['Esc', 'Cancel tool']];
     await messageBox('Keyboard shortcuts', h('table', { class: 'tbl' }, list.map(([a, b]) => h('tr', {}, h('th', {}, a), h('td', {}, b)))));
   }
 
@@ -819,7 +874,7 @@ class App {
   bindPaste() {
     let handled = 0;
     const run = () => { this.tools.pasteImage().then((ok) => { if (!ok) toast('There is no image on the clipboard.'); }).catch(errToast); };
-    const blocked = () => !!document.querySelector('.scrim') || editing() || inForm() || this.view === 'tools';
+    const blocked = () => !!document.querySelector('.scrim') || editing() || inForm() || this.view === 'tools' || this.view === 'studio';
     document.addEventListener('paste', (e) => {
       if (blocked()) return;
       const again = Date.now() - handled < 400;

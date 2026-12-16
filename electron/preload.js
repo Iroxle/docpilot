@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('dp', {
   officeAvailable: inv('office-available'), officeToPdf: inv('office-to-pdf'), scan: inv('scan'),
   autosaveWrite: inv('autosave-write'), autosaveRemove: inv('autosave-remove'), autosaveRead: inv('autosave-read'), autosaveList: inv('autosave-list'),
   htmlToPdf: inv('html-to-pdf'), printers: inv('printers'), print: inv('print'),
+  updateCheck: inv('update-check'), updateOpen: inv('update-open'),
   aiStatus: inv('ai-status'), aiInstall: inv('ai-install'), aiCancel: inv('ai-cancel'), aiRemove: inv('ai-remove'), onAiProgress: listen('ai-progress'),
   pathForFile: (f) => webUtils.getPathForFile(f),
   onCommand: listen('command'), onOpenPaths: listen('open-paths'), onRequestClose: listen('request-close'),

@@ -26,11 +26,8 @@ export const writesBack = (name) => !!WRITABLE[extOf(name)];
 
 // --- Reading -------------------------------------------------------------------------------
 
-/**
- * Turns an image file into a PDF: one page per image (TIFF can have several), at the size given by the image's
- * resolution. Returns { bytes, source: { format, pages: [{ width, height, dpi }] } }; source tells how to save it again.
- */
-export async function imageFileToPdf(bytes, name, path = null) {
+/** The images of a file as PNG or JPEG: [{ bytes, mime, width, height, dpi }] (TIFF can have several). */
+export async function imagePages(bytes, name, path = null) {
   const ext = extOf(name);
   const pages = [];
   // HEIC (iPhone photos): the operating system turns it into PNG (see dp:heic-to-png).
@@ -59,8 +56,30 @@ export async function imageFileToPdf(bytes, name, path = null) {
     pages.push({ bytes: await canvasBytes(c, 'image/png'), mime: 'image/png', width: c.width, height: c.height });
     c.width = 0;
   }
+  return pages;
+}
+
+/**
+ * Turns an image file into a PDF: one page per image (TIFF can have several), at the size given by the image's
+ * resolution. Returns { bytes, source: { format, pages: [{ width, height, dpi }] } }; source tells how to save it again.
+ */
+export async function imageFileToPdf(bytes, name, path = null) {
+  const pages = await imagePages(bytes, name, path);
   const pdf = await imagesToPdf(pages.map((p) => ({ bytes: p.bytes, mime: p.mime, dpi: p.dpi })));
   return { bytes: pdf, source: { format: saveFormatOf(name), pages: pages.map((p) => ({ width: p.width, height: p.height, dpi: p.dpi || null })) } };
+}
+
+/** Does a JPEG say that the camera was turned (EXIF orientation other than 1)? */
+export function jpegTurned(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.length);
+  for (let i = 2; i + 18 < b.length && b[i] === 0xff && b[i + 1] !== 0xda; i += 2 + v.getUint16(i + 2)) {
+    if (b[i + 1] !== 0xe1 || v.getUint32(i + 4) !== 0x45786966) continue;
+    const t = i + 10; const le = v.getUint16(t) === 0x4949; const ifd = t + v.getUint32(t + 4, le);
+    if (ifd + 2 > b.length) return false;
+    for (let k = 0, n = v.getUint16(ifd, le); k < n && ifd + 14 + k * 12 <= b.length; k++) if (v.getUint16(ifd + 2 + k * 12, le) === 0x112) return v.getUint16(ifd + 10 + k * 12, le) > 1;
+    return false;
+  }
+  return false;
 }
 
 function rgbaCanvas(rgba, w, h) {
@@ -146,7 +165,7 @@ export async function documentToImages(doc, source, format) {
 }
 
 /** Keeps the resolution of the original image in the saved file (PNG: pHYs, JPEG: JFIF density). */
-function withDpi(bytes, format, dpi) {
+export function withDpi(bytes, format, dpi) {
   if (!dpi) return bytes;
   if (format === 'png') {
     const ppm = Math.round(dpi / 0.0254);

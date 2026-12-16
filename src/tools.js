@@ -1018,9 +1018,9 @@ export class Tools {
     const done = []; const failed = [];
     for (const p of paths) {
       const name = p.split(/[\\/]/).pop();
-      const open = this.app.docs.find((x) => x.path && x.path.toLowerCase() === p.toLowerCase());
+      const open = this.app.docs.find((x) => !x.studio && x.path && x.path.toLowerCase() === p.toLowerCase());
       try {
-        const d = open || (/\.pdf$/i.test(p) ? await this.app.openPath(p) : await this.app.openBytes(await conv.fileToPdf(p), `${fileBase(name)}.pdf`, { unsaved: true }));
+        const d = open || (/\.pdf$/i.test(p) ? await this.app.openPath(p, { pdf: true }) : await this.app.openBytes(await conv.fileToPdf(p), `${fileBase(name)}.pdf`, { unsaved: true }));
         if (!d) throw new Error('The file could not be opened.');
         this.app.activate(d);
         await d.scanCheck?.catch(() => {});

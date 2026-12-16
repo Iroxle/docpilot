@@ -19,6 +19,7 @@ import { tokenize, mul, apply as at, inv, fontMetrics, pageContentBytes } from '
 import { loadForEdit, saveDoc, sanitizeFor } from './ops.js';
 import { decodeImage, fillPixels, encodeImage, deflate } from './imagedata.js';
 import { collectGarbage } from './organize.js';
+import { dropPrivateData } from './design.js';
 
 const N = (s) => PDFName.of(s);
 const MAX_DEPTH = 50;
@@ -571,6 +572,8 @@ export async function applyRedactions(bytes, marks, o = {}) {
       }
     });
   }
+  // A DocPilot Studio design or data of other programs can still hold what was redacted.
+  dropPrivateData(doc);
   report.metadata = cleanMetadata(doc, o.removedText || []);
   report.stillHolding = stillHolding(doc, o.removedText || []);
   collectGarbage(doc);

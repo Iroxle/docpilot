@@ -41,6 +41,7 @@ import * as space from '../src/pdf/space.js';
 import * as effects from '../src/pdf/effects.js';
 import * as aitext from '../src/pdf/aitext.js';
 import aiFiles from '../electron/ai-files.js';
+import update from '../electron/update.js';
 import crypto from 'node:crypto';
 import * as changes from '../src/pdf/changes.js';
 import * as xfa from '../src/pdf/xfa.js';
@@ -48,6 +49,18 @@ import * as tiff from '../src/pdf/tiff.js';
 import fontshape from '../electron/fontshape.js';
 import * as xml from '../src/pdf/xml.js';
 import * as appFonts from '../src/fonts.js';
+import * as sm from '../src/studio/model.js';
+import * as stext from '../src/studio/text.js';
+import * as spdf from '../src/studio/pdf.js';
+import { ScreenFonts } from '../src/studio/fonts.js';
+import * as srich from '../src/studio/rich.js';
+import * as hyphen from '../src/studio/hyphen.js';
+import * as qrb from '../src/studio/qrbill.js';
+import * as tpl from '../src/studio/templates.js';
+import * as scheck from '../src/studio/check.js';
+import { StudioDoc } from '../src/studio/doc.js';
+import jsQR from 'jsqr';
+import { hasDesign, contains } from '../src/pdf/design.js';
 
 const readFont = async (f) => { try { return new Uint8Array(fs.readFileSync(`C:/Windows/Fonts/${f}`)); } catch { return null; } };
 const cases = [];
@@ -2178,6 +2191,21 @@ test('AI package: every file of the download comes from a fixed version of its s
   }
 });
 
+test('Note about new versions: version numbers compared, only real releases, only DocPilot\'s release pages opened', () => {
+  const { parseVersion, isNewer, releaseInfo, isReleasePage } = update;
+  assert.deepEqual(parseVersion('v1.3.2'), [1, 3, 2]); assert.deepEqual(parseVersion('1.10.0'), [1, 10, 0]);
+  for (const v of ['1.4.0-beta', 'v1.4', 'latest', '', null]) assert.equal(parseVersion(v), null, String(v));
+  assert.ok(isNewer('1.3.1', '1.3.0')); assert.ok(isNewer('v1.10.0', '1.9.9')); assert.ok(isNewer('2.0.0', '1.99.99'));
+  for (const [a, b] of [['1.3.0', '1.3.0'], ['1.2.9', '1.3.0'], ['1.4.0-beta', '1.3.0'], ['x', '1.0.0']]) assert.ok(!isNewer(a, b), `${a} not newer than ${b}`);
+  const page = 'https://github.com/Iroxle/docpilot/releases/tag/v1.3.2';
+  assert.deepEqual(releaseInfo({ tag_name: 'v1.3.2', html_url: page }), { version: '1.3.2', url: page });
+  assert.equal(releaseInfo({ tag_name: 'v1.4.0', html_url: page, prerelease: true }), null);
+  assert.equal(releaseInfo({ tag_name: 'v1.4.0', html_url: page, draft: true }), null);
+  // A page outside the repository is never taken over: the note then leads to the latest release.
+  assert.equal(releaseInfo({ tag_name: 'v1.3.2', html_url: 'https://example.com/x' }).url, 'https://github.com/Iroxle/docpilot/releases/latest');
+  assert.ok(isReleasePage(page)); assert.ok(!isReleasePage('https://github.com/Iroxle/other/releases/x')); assert.ok(!isReleasePage('file:///C:/x.exe'));
+});
+
 test('AI package: line boxes from the detection map, letters from the recognition, word boxes fitted to the ink', () => {
   // Detection map of 64 x 32 (picture 128 x 64): two lines, the second weak (mean 0.5, left out).
   const w = 64; const h = 32; const prob = new Float32Array(w * h);
@@ -2474,6 +2502,397 @@ test('TIFF: several pages written and read again; uncompressed, PackBits, LZW, p
   const jp = build(true, 7, Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]));
   assert.deepEqual(await tiff.decodeTiff(jp), []);
 });
+// --- DocPilot Studio --------------------------------------------------------------------
+const studioFont = async (style) => new ScreenFonts(readFont).load({ ...sm.TEXT_STYLE, family: 'Arial', ...style });
+/** A text object set with fonts of this PC. boxes: the frames it flows through (default: one that follows its text). */
+async function setStudio(o, boxes, styles = null) {
+  o = { text: '', ...o, style: { ...sm.TEXT_STYLE, family: 'Arial', size: 12, ...o.style } };
+  const fonts = new ScreenFonts(readFont);
+  for (const p of srich.paragraphs(o, styles)) { if (p.style.hyphens) await hyphen.loadHyphenator(p.style.hyphens); for (const r of p.runs) await fonts.load(r.style); }
+  const lay = stext.setText(o, styles, boxes.map((b) => ({ cols: 1, gap: 10, valign: 'top', ...b })), { font: (s) => fonts.get(s), hyphenator: hyphen.hyphenator });
+  return Object.assign(lay, { texts: lay.lines.map((l) => o.text.slice(l.start, l.end).trim()) });
+}
+test('Studio: geometry (turned boxes, resizing, cropping, scaling)', () => {
+  const near = (a, b, m) => assert.ok(Math.abs(a - b) < 1e-6, `${m || ''} ${a} = ${b}`);
+  const o = sm.newObject('shape', { x: 10, y: 20, w: 100, h: 40, rot: 90 });
+  const b = sm.bounds(o); near(b.w, 40); near(b.h, 100); near(b.x + b.w / 2, 60); near(b.y + b.h / 2, 40);
+  // The opposite side stays in place, also when turned.
+  for (const rot of [0, 30, 90, 200]) for (const [hx, hy] of [[1, 1], [-1, 0], [0, 1], [1, -1]]) {
+    const a = { ...o, rot }; const r = { ...a, ...sm.resizeBox(a, hx, hy, 13, -7) };
+    const fixed = (q) => { const [cx, cy] = sm.center(q); const [x, y] = sm.turn((-hx * q.w) / 2, (-hy * q.h) / 2, rot); return [cx + x, cy + y]; };
+    fixed(a).forEach((v, i) => near(v, fixed(r)[i], `${rot} ${hx} ${hy}`));
+  }
+  const k = sm.resizeBox({ ...o, rot: 0 }, 1, 1, 50, 0, true); near(k.w / k.h, 2.5);
+  // A picture gets cropped at its side, never distorted, and not beyond its edge.
+  const p = sm.newObject('image', { w: 100, h: 50, src: 'i' });
+  const half = sm.cropResize(p, 1, 0, sm.resizeBox(p, 1, 0, -50, 0)); near(half.w, 50); near(half.crop.w, 0.5); near(half.x, 0);
+  const left = sm.cropResize(p, -1, 0, sm.resizeBox(p, -1, 0, 25, 0)); near(left.crop.x, 0.25); near(left.x, 25); near(left.w, 75);
+  near(sm.cropResize({ ...p, ...half }, 1, 0, sm.resizeBox({ ...p, ...half }, 1, 0, 500, 0)).w, 100);
+  const t = sm.scaleObject(sm.newObject('text', { x: 10, y: 10, style: { size: 12 } }), 2, 0, 0); near(t.style.size, 24); near(t.x, 20);
+  const r = sm.turnObject(sm.newObject('shape', { x: 10, y: 0, w: 0.01, h: 0.01 }), 90, 0, 0); near(r.y + r.h / 2, 10.005); assert.equal(r.rot, 90);
+});
+test('Studio: align, distribute, order, groups, snapping, lengths', () => {
+  const o = (x, w, more) => sm.newObject('shape', { x, y: 0, w, h: 10, ...more });
+  const l = [o(0, 10), o(15, 20), o(90, 10)];
+  const m = sm.distributeMoves(l, 'x'); assert.equal(m.get(l[1].id)[0], 25); assert.equal(m.get(l[2].id)[0], 0);
+  assert.deepEqual(sm.alignMoves(l, 'right').get(l[0].id), [90, 0]);
+  assert.deepEqual(sm.alignMoves([l[1]], 'center', { x: 0, y: 0, w: 200, h: 100 }).get(l[1].id), [75, 0]);
+  // A group keeps its arrangement.
+  const g = [o(0, 10, { group: 'g' }), o(20, 10, { group: 'g' }), o(50, 10)];
+  const a = sm.alignMoves(g, 'right'); assert.deepEqual(a.get(g[0].id), a.get(g[1].id)); assert.equal(a.get(g[1].id)[0], 30);
+  const ids = (x) => x.map((q) => l.indexOf(q)).join('');
+  assert.equal(ids(sm.restack(l, [l[0].id], 'front')), '120'); assert.equal(ids(sm.restack(l, [l[2].id], 'back')), '201');
+  assert.equal(ids(sm.restack(l, [l[0].id], 'forward')), '102'); assert.equal(ids(sm.restack(l, [l[1].id, l[2].id], 'backward')), '120');
+  const d = sm.newDesign({ width: 200, height: 100, bleed: 0 }); d.margin = 0;
+  const s = sm.snapBox({ x: 88, y: 40, w: 20, h: 13 }, sm.snapTargets(d, []), 4);
+  assert.equal(s.dx, 2); assert.equal(s.lines.length, 2); assert.equal(s.lines[0].p, 100);
+  assert.ok(Math.abs(sm.parseLength('1,5 cm') - 15 * sm.MM) < 1e-9); assert.ok(Math.abs(sm.parseLength('12') - 12 * sm.MM) < 1e-9); assert.equal(sm.parseLength('1in'), 72); assert.ok(Number.isNaN(sm.parseLength('abc')));
+  assert.equal(sm.showLength(210 * sm.MM), '210 mm'); assert.equal(sm.showLength(-0.001), '0 mm');
+});
+test('Studio: text setting (wrapping, long words, alignment, positions)', async () => {
+  const f = await studioFont(); const auto = (w) => [{ w, auto: true }];
+  const text = 'Drei kleine Äpfel liegen im Garten.\n\nDonaudampfschifffahrtsgesellschaft und mehr';
+  const lay = await setStudio({ text }, auto(100));
+  for (const l of lay.lines) assert.ok(l.width <= 100.02, `line fits: ${l.width}`);
+  // Nothing is lost: the lines cover the text without gaps.
+  assert.equal(lay.lines.map((l) => l.pieces.map((p) => p.text).join('')).join(''), text.replace(/\n/g, ''));
+  assert.ok(lay.lines.some((l) => !l.pieces.length), 'empty line kept');
+  for (const l of lay.lines) for (let p = l.start; p < l.end; p++) {
+    const k = stext.lineAt(lay, p); assert.equal(lay.lines[k], l);
+    assert.equal(stext.positionInLine(lay, k, stext.caretX(l, p)), p, `position ${p}`);
+  }
+  const just = await setStudio({ text, style: { align: 'justify' } }, auto(140)); assert.ok(Math.abs(just.lines[0].width - 140) < 0.01);
+  const right = (await setStudio({ text: 'Hallo', style: { align: 'right' } }, auto(140))).lines[0]; assert.ok(Math.abs(right.x + right.width - 140) < 0.01);
+  assert.ok(stext.shape(f, 'AV').width < stext.shape(f, 'A').width + stext.shape(f, 'V').width - 20, 'kerned');
+  assert.equal(stext.known(f, 'a\u{1F600}b').length, 4);
+  const broken = async (t, w) => (await setStudio({ text: t }, auto(w))).texts;
+  assert.deepEqual(await broken('E-Mail-Adresse', 45), ['E-Mail-', 'Adresse'], 'breaks after a hyphen'); assert.deepEqual(await broken('um 19\u00a0Uhr', 40), ['um', '19\u00a0Uhr'], 'no-break space');
+  const v = await setStudio({ text }, [{ w: 100, h: lay.lines[1].baseline + lay.lines[1].descent + 1 }]); assert.equal(stext.shownLines(v, 0).length, 2); assert.ok(v.over);
+  assert.equal(v.lines.map((l) => l.pieces.map((p) => p.text).join('')).join(''), text.replace(/\n/g, ''), 'the rest is still there');
+  // A line break inside a paragraph, and one at its end.
+  assert.deepEqual(await broken('eins\u2028zwei\u2028', 200), ['eins', 'zwei', '']);
+});
+test('Studio: formats of words and paragraphs, named styles, typing', async () => {
+  const o = { text: 'Eins zwei\nDrei vier\nFünf', style: { ...sm.TEXT_STYLE } }; const st = srich.startStyles();
+  srich.format(o, { bold: true }, 5, 9); assert.deepEqual(o.spans, [{ a: 5, b: 9, bold: true }]);
+  assert.equal(srich.valueOf(o, 'bold', st), null, 'mixed'); assert.equal(srich.valueOf(o, 'bold', st, 5, 9), true); assert.equal(srich.valueOf(o, 'bold', st, 9, 9), true, 'what is typed behind it');
+  // Typing: the new letters are like their neighbors, formats move along.
+  const type = (now, caret) => { const c = srich.typedChange(o.text, now, caret); srich.splice(o, c.at, c.del, c.ins); assert.equal(o.text, now); };
+  type('Eins zweiii\nDrei vier\nFünf', 11); assert.deepEqual(o.spans, [{ a: 5, b: 11, bold: true }]);
+  type('Eine Eins zweiii\nDrei vier\nFünf', 5); assert.deepEqual(o.spans, [{ a: 10, b: 16, bold: true }]);
+  type('Eine zweiii\nDrei vier\nFünf', 5); assert.deepEqual(o.spans, [{ a: 5, b: 11, bold: true }]);
+  // Paragraphs: a style, own changes, a new paragraph like the one before, joining.
+  const second = o.text.indexOf('Drei'); srich.setParaStyle(o, 'heading', second, second); assert.deepEqual(o.paras, [{}, { ps: 'heading' }]);
+  assert.equal(srich.paraStyle(o, 1, st).size, 18); srich.format(o, { size: 20 }, second, second, true); assert.deepEqual(o.paras[1], { ps: 'heading', size: 20 });
+  type(o.text.replace('vier', 'vier\nneu'), o.text.indexOf('vier') + 8); assert.deepEqual(o.paras.slice(1), [{ ps: 'heading', size: 20 }, { ps: 'heading', size: 20 }]);
+  type(o.text.replace('\nneu', ''), o.text.indexOf('\nneu')); assert.equal(o.paras.length, 2);
+  // The whole text: what differed goes away, named styles keep their id.
+  srich.format(o, { size: 30, align: 'center' }); assert.equal(o.style.size, 30); assert.deepEqual(o.paras[1], { ps: 'heading', size: 30, align: 'center' }); assert.equal(srich.valueOf(o, 'size', st), 30);
+  // A changed style changes the text.
+  srich.setParaStyle(o, 'heading', 0, o.text.length, true); assert.ok(!o.spans); st.para.find((s) => s.id === 'heading').color = '#ff0000'; assert.equal(srich.valueOf(o, 'color', st), '#ff0000');
+  // Copying a part and putting it in again elsewhere.
+  srich.format(o, { italic: true }, 5, 7); const part = srich.slice(o, 4, 8); const q = { text: 'ab', style: { ...sm.TEXT_STYLE } }; srich.insertPart(q, 1, part);
+  assert.equal(q.text, `a${o.text.slice(4, 8)}b`); assert.deepEqual(q.spans, [{ a: 2, b: 4, italic: true }]);
+  srich.append(q, { text: 'Ende', style: { ...sm.TEXT_STYLE, size: 40 } }); assert.equal(srich.paraStyle(q, 1, st).size, 40); assert.equal(srich.paraStyle(q, 0, st).size, 14);
+  // Scaled with a group: also sizes from named styles.
+  const big = srich.scaleText(o, 2, st); assert.equal(srich.paraStyle(big, 1, st).size, 36); assert.equal(srich.paraStyle(o, 1, st).size, 18);
+  // Every letter typed at every place keeps the data sound.
+  for (let i = 0; i < 400; i++) {
+    const at = (i * 7) % (o.text.length + 1); const del = Math.min((i * 5) % 4, o.text.length - at); srich.splice(o, at, del, ['x', '\n', 'ab\ncd', ''][i % 4]);
+    if (i % 9 === 0) srich.format(o, { bold: i % 2 === 0 }, at, Math.min(o.text.length, at + 6));
+    let end = 0; for (const s of o.spans || []) { assert.ok(s.a >= end && s.b > s.a && s.b <= o.text.length, 'spans'); end = s.b; }
+    const p = srich.paragraphs(o, st); assert.equal(p.map((x) => x.runs.map((r) => o.text.slice(r.a, r.b)).join('')).join('\n'), o.text);
+  }
+});
+test('Studio: text flows through columns, frames and pages; lists; hyphenation', async () => {
+  const words = Array.from({ length: 120 }, (_, i) => `Wort${i}`).join(' ');
+  // Two columns, then a narrower frame: every line fits its column, nothing is lost or doubled.
+  const lay = await setStudio({ text: words }, [{ w: 210, h: 100, cols: 2 }, { w: 60, h: 80 }, { w: 300, h: 400 }]);
+  assert.ok(!lay.over); assert.deepEqual([...new Set(lay.lines.map((l) => `${l.f}/${l.colX}`))], ['0/0', '0/110', '1/0', '2/0']);
+  for (const l of lay.lines) { assert.ok(l.x + l.width <= l.colX + l.W + 0.02); assert.ok(l.baseline + l.descent <= [100, 80, 400][l.f] + 0.5); }
+  assert.equal(lay.texts.join(' '), words);
+  assert.equal(stext.positionAt(lay, 0, 112, 5), lay.lines.find((l) => l.colX === 110).start, 'second column under the mouse');
+  // A frame that follows its text: columns of about the same height.
+  const even = await setStudio({ text: words }, [{ w: 210, cols: 2, auto: true }]); const n = [0, 110].map((x) => even.lines.filter((l) => l.colX === x).length); assert.ok(!even.over && Math.abs(n[0] - n[1]) <= 1, n.join());
+  // A column break.
+  const brk = await setStudio({ text: 'links\frechts' }, [{ w: 210, h: 100, cols: 2 }]); assert.deepEqual(brk.lines.map((l) => l.colX), [0, 110]); assert.equal(brk.lines[1].baseline, brk.lines[0].baseline);
+  // A heading moves to the next column with the text after it; one at the top of a column stays there.
+  const kept = (t, h) => setStudio({ text: t, paras: t.split('\n').map((x) => ({ keep: x.startsWith('Titel') })) }, [{ w: 130, h, cols: 2, gap: 10 }]);
+  const head = await kept('Eins\nZwei\nTitel A\nTitel B\nDrei\nVier', 62); assert.deepEqual(head.lines.map((l) => l.colX), [0, 0, 70, 70, 70, 70]);
+  const split = await kept('Eins\nTitel, der umbricht\nZwei', 33); assert.deepEqual(split.lines.map((l) => l.colX), [0, 70, 70, 70]);
+  const top = await kept('Titel A\nTitel B\nTitel C\nZwei', 48); assert.deepEqual(top.lines.map((l) => l.colX), [0, 0, 0, 70]);
+  // Mixed sizes on one line share the baseline; space between paragraphs.
+  const mix = await setStudio({ text: 'klein gross\nneu', spans: [{ a: 6, b: 11, size: 30 }], style: { after: 7 } }, [{ w: 300, auto: true }]); assert.equal(mix.lines.length, 2);
+  assert.ok(mix.lines[0].ascent > 25); assert.ok(Math.abs(mix.lines[1].baseline - mix.lines[0].baseline - 14.4 - 7) < 0.01);
+  // Lists: numbers start again after other text, levels have their own.
+  const paras = [['number', 0], ['number', 1], ['number', 1], ['number', 0], ['', 0], ['number', 0], ['bullet', 0]].map(([list, level]) => ({ style: { list, level } }));
+  assert.deepEqual(stext.listMarks(paras), ['1.', 'a.', 'b.', '2.', '', '1.', '•']);
+  const list = await setStudio({ text: 'Eins\nZwei mit viel Text, der umbricht', style: { list: 'number' } }, [{ w: 100, auto: true }]);
+  assert.ok(list.lines.every((l) => Math.abs(l.x - list.lines[0].x) < 0.01 && l.x > 15), 'hanging'); assert.deepEqual(list.lines.map((l) => l.extra.filter((p) => p.mark).length), list.lines.map((l) => (l.start === 0 || l.start === 5 ? 1 : 0)));
+  // Hyphenation (positions as in a dictionary).
+  const parts = async (lang, w) => { const h = await hyphen.loadHyphenator(lang); const at = [0, ...h(w), w.length]; return at.slice(1).map((e, i) => w.slice(at[i], e)).join('-'); };
+  for (const w of ['Sil-ben-tren-nung', 'Stras-sen-bahn', 'Gar-ten-fest', 'Über-ra-schung', 'Zu-cker']) assert.equal(await parts('de', w.replace(/-/g, '')), w);
+  for (const w of ['hy-phen-ation', 'com-puter']) assert.equal(await parts('en-us', w.replace(/-/g, '')), w);
+  const text = 'Die Überraschungsveranstaltung der Strassenbahngesellschaft beginnt am Donnerstagnachmittag.';
+  const hy = await setStudio({ text, style: { hyphens: 'de', align: 'justify' } }, [{ w: 110, auto: true }]); const plain = await setStudio({ text }, [{ w: 110, auto: true }]);
+  assert.ok(hy.lines.length < plain.lines.length || hy.lines.some((l) => l.extra.length)); assert.equal(hy.lines.map((l) => text.slice(l.start, l.end)).join(''), text);
+  for (const l of hy.lines) assert.ok(l.width <= 110.02, 'also with its hyphen');
+  const soft = await setStudio({ text: 'Blumen\u00adtopferde' }, [{ w: 60, auto: true }]); assert.equal(soft.lines[0].extra.length, 1, 'own place to divide'); assert.equal((await setStudio({ text: 'Blumen\u00adtopf' }, [{ w: 200, auto: true }])).lines[0].extra.length, 0);
+});
+test('Studio: connected frames (link, remove, separate, damaged data)', () => {
+  const d = sm.newDesign({ width: 300, height: 400, pages: 2 }); const t = (text, x = {}) => sm.newObject('text', { text, auto: false, ...x });
+  const a = t('Eins zwei drei'); const b = t('Anhang', { style: { size: 30 } }); const c = t(''); d.pages[0].objects.push(a, b); d.pages[1].objects.push(c);
+  assert.ok(srich.link(d, a, b)); assert.equal(a.text, 'Eins zwei drei\nAnhang'); assert.equal(b.text, ''); assert.equal(srich.paraStyle(a, 1, d.styles).size, 30);
+  assert.ok(srich.link(d, b, c)); assert.ok(!srich.link(d, c, a), 'no circle'); assert.deepEqual(srich.chainOf(d, b).map((o) => o.id), [a.id, b.id, c.id]);
+  assert.equal(srich.chains(d).length, 1);
+  // Stored and read again; broken connections are dropped.
+  const back = sm.readableDesign(JSON.parse(JSON.stringify(d))); assert.deepEqual(back, JSON.parse(JSON.stringify(d)));
+  const bad = JSON.parse(JSON.stringify(d)); bad.pages[1].objects[0].next = a.id; assert.equal(srich.chains(sm.readableDesign(bad)).length, 1); bad.pages[0].objects[0].next = 'weg'; assert.ok(!sm.readableDesign(bad).pages[0].objects[0].next);
+  // Separated: the frames behind keep their part. Removed: the text moves on.
+  srich.unchain(d, a, 5); assert.deepEqual([a.text, b.text], ['Eins ', 'zwei drei\nAnhang']); assert.equal(srich.paraStyle(b, 1, d.styles).size, 30);
+  srich.unlink(d, [b.id]); assert.equal(c.text, 'zwei drei\nAnhang'); assert.ok(!c.next);
+});
+test('Studio: PDF with columns, formats, shadow, outline, lists and divided words', async () => {
+  const d = sm.newDesign({ width: 400, height: 300, bleed: 0, pages: 2 });
+  const text = 'Ein kleines Gartenfest\nMusik und Kuchen\nDie Überraschungsveranstaltung der Strassenbahngesellschaft beginnt am Donnerstagnachmittag und dauert bis zum Abend';
+  const a = sm.newObject('text', { x: 20, y: 20, w: 200, h: 80, cols: 2, gap: 10, auto: false, text, style: { family: 'Arial', size: 12, hyphens: 'de' }, paras: [{ ps: 'heading' }, { list: 'bullet' }], spans: [{ a: 4, b: 11, cs: 'accent' }, { a: 12, b: 22, outline: { w: 1, color: '#ffffff' }, shadow: { dx: 2, dy: 2, color: '#000000', opacity: 0.5 } }] });
+  const b = sm.newObject('text', { x: 20, y: 20, w: 200, h: 200, auto: false }); a.next = b.id; d.pages[0].objects.push(a); d.pages[1].objects.push(b);
+  const bytes = await spdf.designToPdf(d, new Map(), readFont); const pdf = await open(bytes);
+  const read = async (p) => (await (await pdf.getPage(p)).getTextContent()).items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('').trim();
+  const all = `${await read(1)}\n${await read(2)}`; assert.ok((await read(2)).length > 10, 'goes on on the second page');
+  // Divided words put together again: all of the text, once.
+  assert.equal(all.replace(/-\n/g, '').replace(/[•\s]+/g, ''), text.replace(/\s+/g, ''));
+  const c = new TextDecoder('latin1').decode(content.pageContentBytes((await PDFDocument.load(bytes)).getPage(0))); assert.ok(c.includes('<FEFF00AD>'), 'soft hyphen'); assert.ok(/\/X\d+ Do/.test(c), 'see-through shadow');
+  assert.deepEqual((await spdf.readDesign(bytes)).design, JSON.parse(JSON.stringify(d)));
+});
+test('Studio: PDF has the same text positions as the screen, bleed, design data and pictures', async () => {
+  const d = sm.newDesign({ width: 300, height: 400, bleed: 9, pages: 2 });
+  const text = 'AVATAR Töne für die Überraschung: Wagen, Tafel und Yoga im Garten. Kleine Äpfel';
+  const t = sm.newObject('text', { x: 30, y: 40, w: 160, h: 100, text, style: { family: 'Arial', size: 13, spacing: 0.4 } });
+  d.pages[0].objects.push(sm.newObject('shape', { x: -9, y: -9, w: 318, h: 418, fill: '#fdf3e3' }), t,
+    sm.newObject('shape', { x: 50, y: 250, w: 60, h: 60, shape: 'star', fill: '#ff0000', stroke: '#0000ff', rot: 20, opacity: 0.5 }),
+    sm.newObject('line', { x: 20, y: 350, w: 100, dash: 'dash' }), sm.newObject('shape', { hidden: true, fill: '#123456' }));
+  const png = images.encodePng(await (async () => (await PDFDocument.create()).context)(), 2, 1, 4, Uint8Array.from([255, 0, 0, 255, 0, 255, 0, 128]));
+  const img = await spdf.makeImage(png, 'image/png');
+  d.pages[1].objects.push(sm.newObject('image', { src: 'i1', x: 10, y: 10, w: 100, h: 50 }), sm.newObject('image', { src: 'i1', x: 10, y: 80, w: 50, h: 50, crop: { x: 0, y: 0, w: 0.5, h: 1 } }));
+  const bytes = await spdf.designToPdf(d, new Map([['i1', img], ['unused', img]]), readFont);
+  assert.ok(hasDesign(bytes));
+  const pdf = await open(bytes); assert.equal(pdf.numPages, 2);
+  const page = await pdf.getPage(1); assert.deepEqual(page.view, [9, 9, 309, 409], 'viewers show the trimmed page');
+  const items = (await page.getTextContent()).items.filter((i) => i.str.trim());
+  const lay = await setStudio({ text, style: t.style }, [{ w: 160, auto: true }]);
+  const lines = lay.lines.map((l) => text.slice(l.start, l.end).trim());
+  const read = (await page.getTextContent()).items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('').split('\n').map((s) => s.trim()).filter(Boolean);
+  assert.deepEqual(read, lines, 'same line breaks, readable text');
+  for (const l of lay.lines) {
+    const row = items.filter((i) => Math.abs(i.transform[5] - (409 - 40 - l.baseline)) < 0.05);
+    assert.ok(row.length, 'baseline as on the screen');
+    assert.ok(Math.abs(row[0].transform[4] - (39 + l.x)) < 0.05, 'line starts as on the screen');
+    const end = row[row.length - 1]; assert.ok(Math.abs(end.transform[4] + end.width - (39 + l.x + l.width)) < 0.6, "line ends as on the screen");
+  }
+  // Widely spaced letters: the line names its text.
+  const sp = sm.newDesign({ width: 300, height: 100 }); sp.pages[0].objects.push(sm.newObject('text', { w: 280, text: 'SAMSTAG JUNI', style: { family: 'Arial', size: 12, spacing: 2 } }));
+  const spaced = new TextDecoder('latin1').decode(content.pageContentBytes((await PDFDocument.load(await spdf.designToPdf(sp, new Map(), readFont))).getPage(0)));
+  assert.ok(spaced.includes(PDFHexString.fromText('SAMSTAG JUNI').toString()) && spaced.includes('ActualText'));
+  // Back into Studio.
+  const back = await spdf.readDesign(bytes); assert.deepEqual(back.design, sm.readableDesign(JSON.parse(JSON.stringify(d)))); assert.equal(back.changed, false);
+  assert.deepEqual([...back.images.keys()], ['i1'], 'only used pictures'); assert.equal(back.images.get('i1').width, 2);
+  const again = await spdf.designToPdf(back.design, back.images, readFont);
+  const px = images.listImages(await PDFDocument.load(again)); assert.equal(px.length, 1, 'picture stored once');
+  // Saved by another program without changes: unchanged; with a change: noticed.
+  const other = await PDFDocument.load(again); const same = await other.save(); assert.equal((await spdf.readDesign(same)).changed, false);
+  other.getPage(0).drawText('x'); assert.equal((await spdf.readDesign(await other.save())).changed, true);
+  assert.equal((await spdf.readDesign((await ops.deletePages(again, [1])).bytes)).changed, true);
+  // Export without the design, removing hidden information, redaction.
+  assert.ok(!hasDesign(await spdf.designToPdf(d, back.images, readFont, { data: false })));
+  assert.ok(!hasDesign(await ops.sanitizeDocument(again, { metadata: true })));
+  assert.ok(!hasDesign((await redact.applyRedactions(again, new Map([[0, [{ rect: [30, 300, 200, 380] }]]]))).bytes), 'redacted text must not stay in the design');
+});
+const MMQ = 72 / 25.4;
+/** Reads a Swiss QR Code back from its modules (drawn 4 pixels per module with a quiet zone). */
+const readCells = (cells) => {
+  const n = cells.length; const k = 4; const q = 4; const W = (n + 2 * q) * k; const px = new Uint8ClampedArray(W * W * 4).fill(255);
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (cells[r][c]) for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) { const i = (((r + q) * k + y) * W + (c + q) * k + x) * 4; px[i] = px[i + 1] = px[i + 2] = 0; }
+  return jsQR(px, W, W)?.data ?? null;
+};
+const sampleBill = (o = {}) => qrb.newBill({ account: 'CH61 3199 9000 0123 4567 8', creditor: { name: 'Gartenwerk Seldwyla', street: 'Lindenweg', number: '12', zip: '8000', town: 'Seldwyla', country: 'CH' }, amount: '1949.75', reference: qrb.qrReference('4711'), message: 'Rechnung 4711', ...o });
+test('Studio: QR-bill data, checks and the Swiss QR Code (guidelines 2.4)', () => {
+  // Check digits: the examples of the guidelines (Annex B) and of ISO 11649.
+  assert.equal(qrb.mod10('21000000000313947143000901'), 7); assert.ok(qrb.validQrReference('21 00000 00003 13947 14300 09017'));
+  assert.ok(!qrb.validQrReference('21 00000 00003 13947 14300 09018')); assert.ok(!qrb.validQrReference('000000000000000000000000000'));
+  assert.equal(qrb.creditorReference('539007547034'), 'RF18539007547034'); assert.ok(qrb.validCreditorReference('RF18 5390 0754 7034')); assert.ok(!qrb.validCreditorReference('RF19 5390 0754 7034'));
+  assert.ok(qrb.validIban('CH61 3199 9000 0123 4567 8') && qrb.isQrIban('CH6131999000012345678')); assert.ok(qrb.validIban('CH9000999000012345678') && !qrb.isQrIban('CH9000999000012345678'));
+  assert.ok(!qrb.validIban('CH6231999000012345678'), 'wrong check digits'); assert.ok(!qrb.validIban('DE89370400440532013000'), 'only CH and LI');
+  // What may go together: QR-IBAN with QR reference (CHF only), IBAN with Creditor Reference or none.
+  assert.deepEqual(qrb.checkBill(sampleBill()), []);
+  const fields = (b) => qrb.checkBill(b).map((e) => e.field);
+  assert.deepEqual(fields(sampleBill({ currency: 'EUR' })), ['account'], 'no QR-IBAN for EUR (2.4)');
+  assert.deepEqual(fields(sampleBill({ reference: '' })), ['reference']);
+  assert.deepEqual(fields(sampleBill({ account: 'CH9000999000012345678' })), ['reference'], 'a QR reference needs a QR-IBAN');
+  assert.deepEqual(fields(sampleBill({ account: 'CH9000999000012345678', reference: 'RF18539007547034', currency: 'EUR' })), []);
+  assert.deepEqual(fields(sampleBill({ account: 'CH9000999000012345678', reference: '' })), []);
+  assert.deepEqual(fields(sampleBill({ amount: '0' })), ['amount']); assert.deepEqual(fields(sampleBill({ amount: '' })), [], 'filled in by hand');
+  assert.equal(qrb.amountValue("1'949,5"), '1949.50'); assert.equal(qrb.showAmount('1949.75'), '1 949.75'); assert.equal(qrb.showAmount('999999999.99'), '999 999 999.99');
+  assert.deepEqual(fields(sampleBill({ message: 'Gärtnerei – Rechnung' })), ['message'], 'the dash is not in the character set');
+  assert.deepEqual(fields(sampleBill({ message: 'Ș ț € ÿ Ő' })), []);
+  assert.deepEqual(fields(sampleBill({ creditor: { name: '', street: '', number: '', zip: '8000', town: 'Seldwyla', country: 'C' } })), ['creditor.name', 'creditor.country']);
+  assert.deepEqual(fields(sampleBill({ debtor: { name: 'Simone Beispiel', street: '', number: '', zip: '', town: '', country: 'CH' } })), ['debtor.zip', 'debtor.town']);
+  // The content: 31 lines without billing information, the order of the guidelines.
+  const p = qrb.payload(sampleBill()).split('\n');
+  assert.equal(p.length, 31); assert.deepEqual(p.slice(0, 11), ['SPC', '0200', '1', 'CH6131999000012345678', 'S', 'Gartenwerk Seldwyla', 'Lindenweg', '12', '8000', 'Seldwyla', 'CH']);
+  assert.deepEqual(p.slice(11, 20), ['', '', '', '', '', '', '', '1949.75', 'CHF']); assert.deepEqual(p.slice(-4), ['QRR', '000000000000000000000047119', 'Rechnung 4711', 'EPD']);
+  assert.equal(qrb.payload(sampleBill({ billing: '//S1/10/4711' })).split('\n').length, 32);
+  // Printed in groups as the guidelines show them.
+  assert.equal(qrb.showAccount('CH4431999123000889012'), 'CH44 3199 9123 0008 8901 2');
+  assert.equal(qrb.showReference(sampleBill({ reference: '210000000003139471430009017' })), '21 00000 00003 13947 14300 09017');
+  assert.equal(qrb.showReference(sampleBill({ account: 'CH9000999000012345678', reference: 'RF18539007547034' })), 'RF18 5390 0754 7034');
+  // The code reads back, also with all fields full (at most version 25).
+  assert.equal(readCells(qrb.qrModules(qrb.payload(sampleBill()))), qrb.payload(sampleBill()));
+  const long = (s, n) => s.repeat(n).slice(0, n); const a = { name: long('Größe ', 70), street: long('Ölweg ', 70), number: '1234567890123456', zip: '1234567890123456', town: long('Ätzel ', 35), country: 'CH' };
+  const full = sampleBill({ creditor: a, debtor: a, message: long('Ü', 70), billing: `//${long('x', 68)}` }); assert.deepEqual(qrb.checkBill(full), []);
+  const cells = qrb.qrModules(qrb.payload(full)); assert.ok(cells.length <= 117, `version ${(cells.length - 17) / 4}`); assert.equal(readCells(cells), qrb.payload(full));
+});
+test('Studio: QR-bill on the page: sizes and places of the guidelines, in the PDF too', async () => {
+  const d = sm.newDesign({ width: 210 * MMQ, height: 297 * MMQ, bleed: 0 });
+  d.pages[0].objects.push(sm.newObject('qrbill', { x: 40, y: 10, rot: 30, bill: sampleBill({ lang: 'en' }) }), sm.newObject('qrbill', { bill: sampleBill() }));
+  const r = sm.readableDesign(JSON.parse(JSON.stringify(d)));
+  const [o] = r.pages[0].objects; assert.equal(r.pages[0].objects.length, 1, 'one per page');
+  assert.deepEqual([o.x, o.y, o.w, o.h, o.rot].map((v) => Math.round((v / MMQ) * 100) / 100), [0, 192, 210, 105, 0], 'at the bottom, 210 x 105 mm');
+  const { parts, errors } = qrb.billParts(o.bill, 0, 0, 'b'); assert.deepEqual(errors, []);
+  const at = (id) => parts.find((x) => x.id === `b:${id}`); const mmOf = (x) => [x.x, x.y, x.w, x.h].map((v) => Math.round((v / MMQ) * 100) / 100);
+  assert.deepEqual(mmOf(at('qr')), [67, 17, 46, 46], 'code 46 x 46 mm, 5 mm from the receipt and the title');
+  assert.deepEqual(mmOf(at('c0')), [86.5, 36.5, 7, 7], 'Swiss cross 7 x 7 mm in the middle');
+  assert.deepEqual(mmOf(at('pt')).slice(0, 2), [67, 5]); assert.deepEqual(mmOf(at('rt')).slice(0, 2), [5, 5]); assert.deepEqual(mmOf(at('pi')).slice(0, 3), [118, 5, 87]);
+  assert.equal(at('pt').text, 'Payment part'); assert.equal(at('rt').text, 'Receipt'); assert.equal(at('pt').paras[0].size, 11); assert.ok(at('pt').paras[0].bold);
+  assert.deepEqual(at('pi').paras.filter((q) => q.bold).map((q) => q.size), [8, 8, 8], 'headings 8 pt'); assert.deepEqual([...new Set(at('pi').paras.filter((q) => !q.bold).map((q) => q.size))], [10], 'values 10 pt');
+  assert.deepEqual(at('ri').paras.filter((q) => q.bold).map((q) => q.size), [6, 6], 'receipt: headings 6 pt'); assert.ok(at('ri').paras.every((q) => q.bold || q.size === 8), 'values 8 pt');
+  assert.ok(!at('ri').text.includes('Additional information'), 'the receipt has no additional information');
+  assert.equal(parts.filter((x) => x.style).every((x) => x.style.family === 'Arial' && x.style.color === '#000000'), true, 'Arial, black');
+  // Fields to fill in by hand: corner marks around 40 x 15 / 30 x 10 mm (amount) and 65 x 25 / 52 x 20 mm (payer), 0.75 pt.
+  const blank = qrb.billParts(qrb.newBill({ ...o.bill, amount: '', debtor: qrb.newBill().debtor }), 0, 0, 'b').parts;
+  const box = (k) => { const l = blank.filter((x) => x.id.startsWith(`b:${k}`)); const xs = l.flatMap((x) => { const c = Math.cos((x.rot * Math.PI) / 180); const cx = x.x + x.w / 2; return [cx - (c * x.w) / 2, cx + (c * x.w) / 2]; }); const ys = l.flatMap((x) => { const s = Math.sin((x.rot * Math.PI) / 180); return [x.y - (s * x.w) / 2, x.y + (s * x.w) / 2]; }); return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)].map((v) => Math.round((v / MMQ) * 10) / 10); };
+  assert.deepEqual(box('pm'), [40.3, 15.3]); assert.deepEqual(box('rm'), [30.3, 10.3]); assert.deepEqual(box('pd'), [65.3, 25.3]); assert.deepEqual(box('rd'), [52.3, 20.3]);
+  assert.ok(blank.filter((x) => /^b:(pm|rm|pd|rd)/.test(x.id)).every((x) => x.strokeW === 0.75));
+  assert.ok(blank.some((x) => x.text === 'Payable by (name/address)'));
+  // In the PDF: real text where the screen shows it, the code as black squares in its 46 mm square.
+  const bytes = await spdf.designToPdf(r, new Map(), readFont); const pdf = await open(bytes); const page = await pdf.getPage(1);
+  const items = (await page.getTextContent()).items.filter((i) => i.str.trim()); const find = (s) => items.find((i) => i.str.includes(s));
+  const pp = find('Payment part'); assert.ok(Math.abs(pp.transform[4] - 67 * MMQ) < 0.5 && pp.transform[5] > (105 - 12) * MMQ && pp.transform[5] < (105 - 5) * MMQ, 'title in its section');
+  for (const s of ['Receipt', 'Account / Payable to', 'CH61 3199 9000 0123 4567 8', 'Gartenwerk Seldwyla', '00 00000 00000 00000 00000 47119', '1 949.75', 'Acceptance point', 'Rechnung 4711']) assert.ok(find(s), s);
+  const ops = new TextDecoder('latin1').decode(content.pageContentBytes((await PDFDocument.load(bytes)).getPage(0)));
+  const rects = [...ops.matchAll(/(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+) re\n/g)].map((m) => m.slice(1, 5).map(Number));
+  assert.ok(rects.length > 100, 'modules');
+});
+test('Studio: templates and palettes', async () => {
+  assert.ok(tpl.TEMPLATES.length >= 10); assert.equal(new Set(tpl.PALETTES.map((p) => p.id)).size, tpl.PALETTES.length);
+  const bundled = new Set(fs.readdirSync('assets/fonts').map((f) => f.replace(/([a-z])([A-Z])/g, '$1 $2')));
+  for (const t of tpl.TEMPLATES) {
+    for (const lang of ['de', 'en']) {
+      const d = tpl.fromTemplate(t.id, 'sage', lang);
+      assert.deepEqual(sm.readableDesign(JSON.parse(JSON.stringify(d))), JSON.parse(JSON.stringify(d)), `${t.id} is a valid design`);
+      const objects = d.pages.flatMap((p) => p.objects); assert.ok(objects.length >= 5);
+      for (const o of objects) {
+        const b = sm.bounds(o); const m = d.bleed + 0.5;
+        assert.ok(b.x >= -m && b.y >= -m && b.x + b.w <= d.width + m && b.y + b.h <= d.height + m || o.type === 'shape', `${t.id}: ${sm.objectName(o)} on the page`);
+      }
+      const families = new Set(objects.filter((o) => o.type === 'text').flatMap((o) => srich.paragraphs(o, d.styles).flatMap((q) => q.runs.map((x) => x.style.family))));
+      for (const f of families) assert.ok(bundled.has(f), `${t.id}: ${f} comes with DocPilot`);
+      assert.ok(!JSON.stringify(d).match(/@(?!\w+(?:-\w+)*\.example)/), `${t.id}: only invented mail addresses`);
+      for (const o of objects.filter((x) => x.type === 'qrbill')) assert.deepEqual(qrb.checkBill(o.bill), [], `${t.id}: the QR-bill can be paid`);
+      if (lang === 'de') assert.ok(hasDesign(await spdf.designToPdf(d, new Map(), readFont)), `${t.id}: PDF`);
+    }
+  }
+  const inv = tpl.fromTemplate('invoice', 'petrol', 'en'); const bill = inv.pages[0].objects.find((o) => o.type === 'qrbill');
+  assert.equal(bill.bill.amount, '1128.40'); assert.equal(bill.bill.lang, 'en');
+  // Another palette: every color of the old one takes the same role in the new one.
+  const a = tpl.paletteOf('petrol'); const b = tpl.paletteOf('berry'); const d = tpl.fromTemplate('flyer', 'petrol', 'de');
+  tpl.recolor(d, a, b); const json = JSON.stringify(d).toLowerCase();
+  for (const r of tpl.ROLES) if (a[r] !== '#ffffff') assert.ok(!json.includes(a[r].toLowerCase()), `${r} changed`);
+  assert.ok(json.includes(b.main.toLowerCase())); assert.equal(d.palette, 'berry'); assert.equal(d.colors[2], b.main);
+  assert.deepEqual(JSON.parse(JSON.stringify(tpl.recolor(d, b, a))).palette, 'petrol');
+});
+test('Studio: check for print (text that does not fit or lies at the edge, bleed, pictures, fonts, lines, QR-bill)', async () => {
+  const MMk = 72 / 25.4; const st = { family: 'Arial', size: 12 };
+  const d = sm.newDesign({ width: 300, height: 400, bleed: 3 * MMk, pages: 2 });
+  const P = d.pages[0].objects;
+  const fits = sm.newObject('text', { x: 40, y: 40, w: 200, text: 'Fits well inside', style: st });
+  const over = sm.newObject('text', { x: 40, y: 100, w: 60, h: 20, auto: false, text: 'Far too much text for this small frame, it goes on and on', style: st });
+  const near = sm.newObject('text', { x: 3, y: 200, w: 150, text: 'Near the edge', style: st });
+  const cut = sm.newObject('text', { x: 250, y: 250, w: 150, text: 'Over the edge of the page', style: st });
+  const lost = sm.newObject('text', { x: 40, y: 300, w: 200, text: 'Lost font', style: { ...st, family: 'No Such Font 4711' } });
+  const tiny = sm.newObject('text', { x: 40, y: 330, w: 200, text: 'Tiny', style: { ...st, size: 4 } });
+  const full = sm.newObject('shape', { x: -3 * MMk, y: -3 * MMk, w: 300 + 6 * MMk, h: 30, fill: '#eeeeee' });
+  const short = sm.newObject('shape', { x: 0, y: 360, w: 120, h: 40, fill: '#336699' });
+  const thin = sm.newObject('line', { x: 40, y: 380, w: 100, strokeW: 0.1 });
+  const pic = sm.newObject('image', { src: 'small', x: 150, y: 40, w: 144, h: 72 });
+  const sharp = sm.newObject('image', { src: 'big', x: 150, y: 120, w: 72, h: 72 });
+  const hid = sm.newObject('shape', { hidden: true });
+  P.push(full, fits, over, near, cut, lost, tiny, short, thin, pic, sharp, hid);
+  d.pages[1].objects.push(sm.newObject('qrbill', { x: 0, y: 400 - qrb.BILL_H }));
+  const doc = new StudioDoc({ name: 't.pdf', design: d }); const fonts = new ScreenFonts(readFont);
+  for (const o of P) if (o.type === 'text') for (const q of srich.paragraphs(o, d.styles)) for (const r of q.runs) await fonts.load(r.style).catch(() => {});
+  const imgs = { small: { width: 100, height: 50 }, big: { width: 400, height: 400 } };
+  const list = scheck.checkDesign(d, { print: true, setting: (o) => doc.setting(o, fonts, () => {}), font: (x) => fonts.get(x), family: (f) => ops.resolveFamily(f), image: (k) => imgs[k] || null });
+  const of = (o) => list.filter((x) => x.id === o.id).map((x) => `${x.level}: ${x.text}`);
+  assert.deepEqual(of(fits), [], 'nothing to say about good text');
+  assert.match(of(over).join(), /^error: The text does not fit/);
+  assert.match(of(near).join(), /^warn: Text is closer than 3 mm/);
+  assert.match(of(cut).join(), /^error: Text goes over the edge/);
+  assert.match(of(lost).join(), /warn: The font "No Such Font 4711" is not installed/);
+  assert.match(of(tiny).join(), /info: Text in 4 pt/);
+  assert.deepEqual(of(full), [], 'a background into the bleed is right');
+  assert.match(of(short).join(), /warn: Reaches the edge of the page but not into the bleed/);
+  assert.match(of(thin).join(), /warn: The line is only 0.1 pt/);
+  assert.match(of(pic).join(), /warn: The picture has only 50 ppi/);
+  assert.deepEqual(of(sharp), [], '400 ppi');
+  assert.match(of(hid).join(), /info: Hidden/);
+  assert.ok(list.some((x) => x.page === 1 && /^The QR-bill is not complete/.test(x.text) && x.level === 'error'));
+  assert.ok(list.some((x) => x.page === null && /RGB/.test(x.text)), 'note about colors for a print shop');
+  assert.deepEqual(list.map((x) => x.level), [...list.map((x) => x.level)].sort((a, b) => ['error', 'warn', 'info'].indexOf(a) - ['error', 'warn', 'info'].indexOf(b)), 'problems first');
+  // Without bleed: color at the edge is noticed once for the design.
+  const nb = sm.newDesign({ width: 200, height: 200, bleed: 0 }); nb.pages[0].objects.push(sm.newObject('shape', { x: 0, y: 0, w: 200, h: 50 }), sm.newObject('shape', { x: 0, y: 150, w: 200, h: 50 }));
+  const l2 = scheck.checkDesign(nb, { setting: () => null, font: () => null, family: () => 'Arial', image: () => null });
+  assert.equal(l2.filter((x) => /no bleed/.test(x.text)).length, 1);
+  assert.ok(!l2.some((x) => /RGB/.test(x.text)), 'the color note only for print');
+  assert.ok(scheck.isBlack('#000000') && scheck.isBlack('#181210') && scheck.isBlack('#1a1a1a'));
+  assert.ok(!scheck.isBlack('#333333') && !scheck.isBlack('#0e2a40') && !scheck.isBlack('#ffffff') && !scheck.isBlack(null));
+});
+test('Studio: PDF for print: black text in black ink only, trim marks outside the bleed, no design data', async () => {
+  const b = 3 * (72 / 25.4); const d = sm.newDesign({ width: 300, height: 200, bleed: b });
+  d.pages[0].objects.push(sm.newObject('shape', { x: -b, y: -b, w: 300 + 2 * b, h: 200 + 2 * b, fill: '#000000' }),
+    sm.newObject('text', { x: 30, y: 30, w: 200, text: 'Schwarz', style: { family: 'Arial', size: 14, color: '#181210' } }),
+    sm.newObject('text', { x: 30, y: 80, w: 200, text: 'Farbig', style: { family: 'Arial', size: 14, color: '#0e7c86' } }));
+  const normal = new TextDecoder('latin1').decode(content.pageContentBytes((await PDFDocument.load(await spdf.designToPdf(d, new Map(), readFont, { data: false }))).getPage(0)));
+  assert.ok(!/0 0 0 1 k/.test(normal), 'a normal PDF keeps RGB');
+  const bytes = await spdf.printPdf(d, new Map(), readFont, { title: 'Flyer' });
+  assert.ok(!hasDesign(bytes), 'no design data for the print shop');
+  const doc = await PDFDocument.load(bytes); const page = doc.getPage(0);
+  const c = new TextDecoder('latin1').decode(content.pageContentBytes(page));
+  assert.ok(/0 0 0 1 k 0 Tc/.test(c), 'black text in black ink');
+  assert.ok(/0\.0549 0\.4863 0\.5255 rg/.test(c), 'colored text stays as it is');
+  assert.ok(/^0 0 0 rg /m.test(c), 'a black area keeps all inks (deep black)');
+  assert.ok(/DPMark \/PrinterMarks/.test(c) && /\/DPReg CS 1 SCN/.test(c), 'trim marks in all inks');
+  assert.ok(/^\s*(q\s+)?q 0 0 [\d.]+ [\d.]+ re W n/.test(c), `the design is cut at the bleed: ${c.slice(0, 60)}`);
+  const box = (k) => page.node.lookup(PDFName.of(k)).asArray().map((v) => v.asNumber());
+  const media = box('MediaBox'); const trim = box('TrimBox'); const bleed = box('BleedBox');
+  const near = (a, e, what) => assert.ok(a.length === 4 && a.every((v, i) => Math.abs(v - e[i]) < 0.01), `${what}: ${a}`);
+  near(trim, [b, b, 300 + b, 200 + b], 'trim box'); near(bleed, [0, 0, 300 + 2 * b, 200 + 2 * b], 'bleed box');
+  assert.ok(media[0] < -20 && media[2] > 300 + 2 * b + 20, 'room for the marks');
+  // Every mark lies outside the bleed: the lines start at least 2 pt beyond it.
+  const segs = [...c.matchAll(/(-?[\d.]+) (-?[\d.]+) m (-?[\d.]+) (-?[\d.]+) l S/g)].map((m) => m.slice(1).map(Number));
+  assert.equal(segs.length, 8, 'two lines at each corner');
+  for (const [x0, y0, x1, y1] of segs) for (const [x, y] of [[x0, y0], [x1, y1]]) assert.ok(x <= -2 || x >= 300 + 2 * b + 2 || y <= -2 || y >= 200 + 2 * b + 2, `mark at ${x} ${y} lies outside the bleed`);
+  const plain = await PDFDocument.load(await spdf.printPdf(d, new Map(), readFont, { marks: false }));
+  assert.ok(!/PrinterMarks/.test(new TextDecoder('latin1').decode(content.pageContentBytes(plain.getPage(0)))), 'without marks');
+});
+test('Studio: damaged design data is repaired or refused', () => {
+  assert.equal(sm.readableDesign(null), null); assert.equal(sm.readableDesign({ v: 2, width: 100, height: 100, pages: [{}] }), null);
+  const d = sm.readableDesign({ v: 1, width: 100, height: 100, pages: [{ objects: [{ type: 'script' }, { type: 'text', text: 5, style: { size: 'x', color: 'url(x)' } }, { type: 'shape', id: 'a', w: NaN }, { type: 'line', id: 'a' }] }] });
+  assert.equal(d.pages[0].objects.length, 3); assert.equal(d.pages[0].objects[0].style.size, sm.TEXT_STYLE.size); assert.equal(d.pages[0].objects[0].style.color, sm.TEXT_STYLE.color);
+  assert.notEqual(d.pages[0].objects[1].id, d.pages[0].objects[2].id);
+  const b = new TextEncoder().encode('xxDPStudDPStudio'); assert.ok(contains(b, 'DPStudio')); assert.ok(!contains(b.subarray(0, 15), 'DPStudio')); assert.ok(!contains(b.subarray(0, 2), 'DPStudio'));
+});
+
 let failed = 0;
 // DP_CORE_ONLY: a regular expression for the names of the tests to run (all when empty).
 const only = process.env.DP_CORE_ONLY ? new RegExp(process.env.DP_CORE_ONLY, 'i') : null;

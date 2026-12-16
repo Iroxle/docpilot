@@ -5,6 +5,7 @@ import { loadDoc, loadForEdit, saveDoc, cryptoRandom, gcObjects } from './pdf/op
 import { stripAndImport, writeAnnotations } from './pdf/annots.js';
 import { appendUpdate } from './pdf/incremental.js';
 import { mapOriginal, touchPages } from './pdf/changes.js';
+import { contains, hasDesign, dropPrivateData } from './pdf/design.js';
 import { formDialog, messageBox, fileBase } from './util.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = 'pdfjs/pdf.worker.min.mjs';
@@ -16,14 +17,11 @@ export const readFont = (f) => (typeof f === 'number' ? window.dp.fontFace(f) : 
 export { pdfjs };
 
 const clone = (m) => new Map([...m].map(([k, v]) => [k, JSON.parse(JSON.stringify(v))]));
-function contains(bytes, needle) {
-  const n = [...needle].map((c) => c.charCodeAt(0));
-  outer: for (let i = 0; i <= bytes.length - n.length; i++) {
-    if (bytes[i] !== n[0]) continue;
-    for (let k = 1; k < n.length; k++) if (bytes[i + k] !== n[k]) continue outer;
-    return true;
-  }
-  return false;
+
+async function withoutDesign(bytes) {
+  const d = await loadForEdit(bytes);
+  dropPrivateData(d); gcObjects(d);
+  return d;
 }
 
 function permissionOptions(p) {
@@ -259,15 +257,17 @@ export class Doc {
     await this.commitForms();
     const hasAnnots = this.allAnnots().length > 0;
     const incremental = o.incremental && this.saved && !this.security && !this.encrypted && !this.fullSave;
+    // A new, complete file after changed pages: the DocPilot Studio design would still hold what was removed from them.
+    const stale = !incremental && (!this.touched || this.touched.size > 0) && hasDesign(this.bytes);
     if (!hasAnnots && !this.security) {
       if (incremental) {
         if (this.bytes === this.saved) return this.saved;
         const inc = await appendUpdate(this.saved, await loadForEdit(this.bytes));
         if (inc) return inc;
       }
-      return this.bytes;
+      return stale ? saveDoc(await withoutDesign(this.bytes)) : this.bytes;
     }
-    const d = await loadForEdit(this.bytes);
+    const d = stale ? await withoutDesign(this.bytes) : await loadForEdit(this.bytes);
     if (hasAnnots) await writeAnnotations(d, this.annots, readFont);
     if (incremental) { const inc = await appendUpdate(this.saved, d); if (inc) return inc; }
     if (this.security && !o.noEncrypt) {

@@ -4,7 +4,7 @@ import { h, icon, emptyState } from './util.js';
 
 /** The menu commands: [label, command, argument, shortcut]. */
 const COMMANDS = [
-  ['Open', 'open', null, 'Ctrl+O'], ['Save', 'save', null, 'Ctrl+S'], ['Save as', 'save-as', null, 'Ctrl+Shift+S'], ['Print', 'print', null, 'Ctrl+P'],
+  ['Open', 'open', null, 'Ctrl+O'], ['New design (Studio)', 'studio-new', null, 'Ctrl+N'], ['New design from a template (Studio)', 'studio-template', null, ''], ['Check design for print (Studio)', 'studio-check', null, ''], ['Export design (Studio)', 'studio-export', null, ''], ['Save', 'save', null, 'Ctrl+S'], ['Save as', 'save-as', null, 'Ctrl+Shift+S'], ['Print', 'print', null, 'Ctrl+P'],
   ['Document properties', 'properties', null, 'Ctrl+D'], ['Close tab', 'close-tab', null, 'Ctrl+W'], ['Reopen closed tab', 'reopen-closed', null, 'Ctrl+Shift+T'],
   ['Show in Explorer', 'reveal', null, ''], ['Revert (last save)', 'revert', null, ''], ['Find', 'find', null, 'Ctrl+F'], ['Find and replace', 'replace', null, 'Ctrl+Shift+H'],
   ['Advanced search', 'find-advanced', null, 'Ctrl+Shift+F'], ['Undo', 'undo', null, 'Ctrl+Z'], ['Redo', 'redo', null, 'Ctrl+Y'], ['Preferences', 'preferences', null, 'Ctrl+K'],
@@ -15,7 +15,7 @@ const COMMANDS = [
   ['Reading mode', 'reading-mode', null, 'Ctrl+H'], ['Full screen mode', 'fullscreen', null, 'Ctrl+L'], ['Read page aloud', 'speak', 'page', ''],
   ['Next tab', 'tab-next', null, 'Ctrl+Tab'], ['Previous tab', 'tab-prev', null, 'Ctrl+Shift+Tab'], ['Close all tabs', 'close-all', null, ''],
   ['Combine files', 'tool-combine', null, ''], ['Action wizard', 'action-wizard', null, ''], ['Create PDF from file', 'create-from-file', null, ''], ['Blank page', 'create-blank', null, 'Ctrl+Shift+N'],
-  ['Keyboard shortcuts', 'shortcuts', null, 'F1'], ['About DocPilot', 'about', null, ''],
+  ['Keyboard shortcuts', 'shortcuts', null, 'F1'], ['Check for updates', 'check-updates', null, ''], ['About DocPilot', 'about', null, ''],
 ];
 
 /** All entries: {label, group, keys, run}. */

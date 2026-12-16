@@ -32,7 +32,11 @@ copy(path.join(root, 'src', 'index.html'), 'index.html');
 fs.writeFileSync(path.join(out, 'styles.css'),
   fs.readFileSync(nm('pdfjs-dist', 'web', 'pdf_viewer.css'), 'utf8').replace(/url\((['"]?)images\/[^)]*\)/g, 'none') + '\n' +
   fs.readFileSync(path.join(root, 'src', 'styles.css'), 'utf8'));
-copy(path.join(root, 'assets'), 'assets');
+// Without the fonts that come with DocPilot: the app reads them from its own fonts folder (outside the app archive,
+// see BUNDLED in electron/fonts.js) and serves them as /__font/<id>. A copy here put them into the app archive a
+// second time (27 MB, 10-13 MB more per download).
+const fonts = path.join(root, 'assets', 'fonts');
+fs.cpSync(path.join(root, 'assets'), path.join(out, 'assets'), { recursive: true, filter: (f) => f !== fonts && !f.startsWith(fonts + path.sep) });
 copy(nm('pdfjs-dist', 'build', 'pdf.worker.min.mjs'), 'pdfjs/pdf.worker.min.mjs');
 copy(nm('pdfjs-dist', 'build', 'pdf.sandbox.min.mjs'), 'pdfjs/pdf.sandbox.min.mjs');
 for (const d of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) copy(nm('pdfjs-dist', d), `pdfjs/${d}`);

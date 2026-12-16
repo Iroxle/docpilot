@@ -46,6 +46,15 @@ For IT departments there is an MSI for silent, machine-wide installation. JavaSc
 <details>
 <summary><strong>Recent changes</strong></summary>
 
+- **2026-12-16 (1.4.0):** DocPilot Studio: design flyers, posters, invitations, menus, letters and cards yourself, offline; a design is a normal PDF.
+- **2026-12-16 (1.4.0):** Studio text: columns, text that flows on into other frames and pages, paragraph and character styles, lists, hyphenation, shadow and outline.
+- **2026-12-16 (1.4.0):** Ten templates with eight color palettes, and the Swiss QR-bill with its details checked while typing.
+- **2026-12-16 (1.4.0):** Check for print and export as a PDF for print (bleed, trim marks), as a PDF or as PNG and JPEG pictures.
+- **2026-12-16 (1.4.0):** A small note in the title bar when a new version is out; smaller downloads.
+
+<details>
+<summary><strong>Older</strong></summary>
+
 - **2026-11-29 (1.3.0):** Open and save images like PDFs (PNG, JPEG, TIFF, WebP, GIF, BMP and HEIC photos from an iPhone); their text is recognized right away.
 - **2026-11-29 (1.3.0):** Text in images: the font is found among all installed fonts, with the three best ones to choose from and a preview.
 - **2026-11-29 (1.3.0):** Changed text in images leaves no patches: gradients, stripes and photos continue behind it; larger text wraps before other content.
@@ -53,10 +62,6 @@ For IT departments there is an MSI for silent, machine-wide installation. JavaSc
 - **2026-11-29 (1.3.0):** Show original: the document as it was opened, with the changed spots framed (Ctrl+Shift+O).
 - **2026-11-29 (1.3.0):** 12 free fonts come with DocPilot; the most similar font is used when the original one is not installed.
 - **2026-11-29 (1.3.0):** Optional AI package (about 56 MB, runs offline): reads difficult text and rebuilds the background of photos.
-
-<details>
-<summary><strong>Older</strong></summary>
-
 - **2026-11-27 (1.2.0):** New look: tabs in the title bar with the menu and a search field for all tools and commands.
 - **2026-11-27 (1.2.0):** New home page: recent files as pictures of their first page; colored tools with a search in the tools pane.
 - **2026-11-27 (1.2.0):** Edit PDF: the text field shows bold and regular parts and columns exactly as they are set; edited text no longer disappears.

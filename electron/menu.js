@@ -17,6 +17,7 @@ function buildMenu({ recent, send, openRecent, devtools }) {
     label: 'DocPilot',
     submenu: [
       c('About DocPilot', 'about'),
+      c('Check for updates...', 'check-updates'),
       sep,
       c('Preferences...', 'preferences', 'Cmd+,'),
       sep,
@@ -35,6 +36,8 @@ function buildMenu({ recent, send, openRecent, devtools }) {
       label: 'File',
       submenu: [
         c('Open...', 'open', 'CmdOrCtrl+O'),
+        c('New design...', 'studio-new', 'CmdOrCtrl+N'),
+        c('New design from a template...', 'studio-template'),
         { label: 'Recent files', submenu: recent.length ? [...recent.slice(0, 12).map((r) => ({ label: r.name, click: () => openRecent(r.path) })), sep, c('Clear list', 'recent-clear')] : [{ label: '(none)', enabled: false }] },
         { label: 'Create', submenu: [c('PDF from file...', 'create-from-file'), c('Separate PDFs from files...', 'create-separate'), c('PDF from scanner...', 'create-scan'), c('PDF from clipboard', 'create-clipboard', 'CmdOrCtrl+Alt+V'), c('Blank page', 'create-blank', 'CmdOrCtrl+Shift+N'), sep, c('Combine files into a single PDF...', 'tool-combine')] },
         sep,
@@ -126,6 +129,7 @@ function buildMenu({ recent, send, openRecent, devtools }) {
         c('Keyboard shortcuts', 'shortcuts', 'F1'),
         { label: 'Developer tools', accelerator: 'CmdOrCtrl+Shift+F12', click: devtools },
         sep,
+        ...(MAC ? [] : [c('Check for updates...', 'check-updates')]), // on a Mac in the DocPilot menu
         c('About DocPilot', 'about'),
       ],
     },

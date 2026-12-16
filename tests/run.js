@@ -20,6 +20,13 @@ const open = (b, password) => pdfjs.getDocument({ data: new Uint8Array(b), passw
 const textOf = async (pdf, n) => (await (await pdf.getPage(n)).getTextContent()).items.map((i) => i.str).join(' ');
 const allText = async (pdf) => { let t = ''; for (let i = 1; i <= pdf.numPages; i++) t += `${await textOf(pdf, i)}\n`; return t; };
 const file = (n) => path.join(work, n);
+// Note about new versions: the newest release comes from a file of this run, never from GitHub (by default the
+// version under test, so no note appears in the other steps).
+const VERSION = require('../package.json').version;
+function updateFeed(v, more = {}) {
+  fs.writeFileSync(file('update-feed.json'), JSON.stringify({ tag_name: `v${v}`, html_url: `https://github.com/Iroxle/docpilot/releases/tag/v${v}`, ...more }));
+  return file('update-feed.json');
+}
 
 async function makeFixture(name, pages = 4) {
   const d = await PDFDocument.create();
@@ -96,7 +103,7 @@ async function editedBlockFixture(name) {
     args: [...(process.env.DP_EXE ? [] : [root]), '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
     // The AI package goes into a folder of this run; the developer's copy (npm run ai:fetch), if there is one, stands in for
     // the download from the internet.
-    env: { ...process.env, DP_USER_DATA: path.join(work, 'userdata'), DP_AI_DIR: path.join(work, 'ai'), DP_AI_MIRROR: fs.existsSync(path.join(root, 'ai-models')) ? path.join(root, 'ai-models') : '', ELECTRON_RUN_AS_NODE: undefined },
+    env: { ...process.env, DP_USER_DATA: path.join(work, 'userdata'), DP_AI_DIR: path.join(work, 'ai'), DP_AI_MIRROR: fs.existsSync(path.join(root, 'ai-models')) ? path.join(root, 'ai-models') : '', DP_UPDATE_FEED: updateFeed(VERSION), ELECTRON_RUN_AS_NODE: undefined },
   });
   const page = await app.firstWindow();
   await page.setViewportSize?.({ width: 1440, height: 900 }).catch(() => {});
@@ -3315,6 +3322,53 @@ $a.Invoke($null,@($e.FlushAsync())).Wait(-1)|Out-Null;$st.Dispose()`;
     assert.deepEqual(fs.readdirSync(out).sort(), ['one.pdf', 'two.pdf']);
     assert.match(await textOf(await open(fs.readFileSync(path.join(out, 'two.pdf'))), 1), /Second text file/);
   });
+  step('Note about new versions: quiet note in the title bar, download page, skip this version, preference', async () => {
+    const next = `${Number(VERSION.split('.')[0]) + 1}.0.0`;
+    const toastWith = (t, cls = '') => page.waitForFunction(([s, c]) => [...document.querySelectorAll(`.toast${c}`)].some((x) => x.textContent.includes(s)), [t, cls], { timeout: 15000 });
+    await app.evaluate(({ shell }) => { global.opened = []; global.openExternal0 = shell.openExternal; shell.openExternal = async (u) => { global.opened.push(u); }; });
+    try {
+      // Up to date: a message, no note.
+      await run('check-updates');
+      await toastWith(`DocPilot is up to date (version ${VERSION}).`);
+      assert.equal(await page.$('#update-note'), null);
+      // A newer release: the note sits in the title bar, beside Open and Preferences; no dialog.
+      updateFeed(next);
+      await run('check-updates');
+      await page.waitForSelector(`#update-note[data-version="${next}"]`);
+      assert.match(await page.textContent('#update-note'), new RegExp(`^Version ${next.replace(/\./g, '\\.')} available$`));
+      assert.equal(await page.$('.scrim'), null, 'no dialog');
+      assert.ok(await page.evaluate(() => { const n = document.querySelector('#update-note'); const r = n.getBoundingClientRect(); const t = document.querySelector('#topbar').getBoundingClientRect(); return n.closest('#top-actions') && r.top >= t.top && r.bottom <= t.bottom; }), 'in the title bar');
+      await shot('43-update-note');
+      await page.click('#update-note .un-open'); await wait(150);
+      assert.deepEqual(await app.evaluate(() => global.opened), [`https://github.com/Iroxle/docpilot/releases/tag/v${next}`]);
+      // Skip this version: gone, also at the next startup check; "Check for updates" still shows it.
+      await page.click('#update-note .un-skip'); await wait(150);
+      assert.equal(await page.$('#update-note'), null);
+      assert.equal(await page.evaluate(() => window.__app.settings.updateSkip), next);
+      await page.evaluate(() => window.__app.updates.check(false)); await wait(100);
+      assert.equal(await page.$('#update-note'), null, 'skipped version stays hidden');
+      updateFeed(next, { prerelease: true, tag_name: `v${next.replace(/0$/, '1')}` });
+      await run('check-updates'); await wait(200);
+      assert.equal(await page.$('#update-note'), null, 'a pre-release is no new version');
+      updateFeed(next);
+      await run('check-updates');
+      await page.waitForSelector(`#update-note[data-version="${next}"]`);
+      // Turned off in Preferences: the note goes away.
+      await page.evaluate(() => { window.__app.preferences('general'); });
+      await page.waitForSelector('.scrim [data-pref="updateCheck"]');
+      assert.ok(await page.isChecked('.scrim [data-pref="updateCheck"]'), 'on by default');
+      await page.setChecked('.scrim [data-pref="updateCheck"]', false); await ok();
+      assert.equal(await page.$('#update-note'), null);
+      // Without the internet: a message only when asked.
+      updateFeed(next); fs.writeFileSync(file('update-feed.json'), 'not json');
+      await run('check-updates');
+      await toastWith('Could not check for updates', '.err');
+    } finally {
+      updateFeed(VERSION);
+      await page.evaluate(async () => { const a = window.__app; a.settings.updateCheck = true; a.settings.updateSkip = ''; await a.saveSettings(); a.updates.hide(); });
+      await app.evaluate(({ shell }) => { shell.openExternal = global.openExternal0; });
+    }
+  });
   step('App: reopen closed tab, show in Explorer, search commands, thumbnail size, bookmark search, fonts, autosave and recovery', async () => {
     await openFile(file('a.pdf'));
     // Show in Explorer.
@@ -3524,6 +3578,358 @@ $a.Invoke($null,@($e.FlushAsync())).Wait(-1)|Out-Null;$st.Dispose()`;
     await wait(150);
     assert.equal(await page.$$eval('#tabs .tab[data-doc]', (e) => e.length), 2, 'cancel keeps the tab open');
     await closeAll();
+  });
+
+  // --- DocPilot Studio ---------------------------------------------------------------------------------------
+  const st = (fn, a = null) => page.evaluate(`(${fn})(window.__app.studio, window.__app.studio.doc, ${JSON.stringify(a)})`);
+  /** A point of the page (in points) on the screen. */
+  const stPt = (x, y) => st((s, d, [px, py]) => { const r = s.stage.getBoundingClientRect(); return [r.left + 260 + px * s.zoom, r.top + 260 + py * s.zoom]; }, [x, y]);
+  const stDrag = async (a, b, keys = []) => {
+    const p = await stPt(...a); const q = await stPt(...b);
+    await page.mouse.move(...p); for (const k of keys) await page.keyboard.down(k);
+    await page.mouse.down(); await page.mouse.move((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, { steps: 3 }); await page.mouse.move(...q, { steps: 3 }); await page.mouse.up();
+    for (const k of keys) await page.keyboard.up(k);
+    await wait(60);
+  };
+  const stObjects = () => st((s, d) => JSON.parse(JSON.stringify(d.objects)));
+  const near = (a, b, tol, m) => assert.ok(Math.abs(a - b) <= tol, `${m}: ${a}, expected ${b}`);
+
+  // Dragging must not be disturbed by the real mouse lying over the test window.
+  const realMouse = (on) => app.evaluate(({ BrowserWindow }, x) => { for (const w of BrowserWindow.getAllWindows()) w.setIgnoreMouseEvents(!x); }, on);
+
+  /** Share of the pixels that differ between the page on the screen and in the PDF. Enlarged, one pixel beside is the same: edges are smoothed differently. */
+  const stCompare = (zoom = 1) => page.evaluate(async (z) => {
+    const s = window.__app.studio; const d = s.doc; const W = 420 * z; const H = Math.round((W * d.design.height) / d.design.width);
+    const el = s.art.cloneNode(true); el.querySelectorAll('.st-veil').forEach((x) => x.remove()); el.querySelector('.st-paper').setAttribute('fill', '#fff');
+    el.setAttribute('viewBox', `0 0 ${d.design.width} ${d.design.height}`); el.setAttribute('width', W); el.setAttribute('height', H);
+    for (const i of el.querySelectorAll('image')) { const b = await (await fetch(i.getAttribute('href')).catch(() => null))?.blob(); if (b) i.setAttribute('href', await new Promise((r) => { const f = new window.FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); })); else i.setAttribute('href', `data:image/png;base64,${btoa(String.fromCharCode(...window.__png))}`); }
+    el.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const img = new window.Image(); img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new window.XMLSerializer().serializeToString(el))}`; await img.decode();
+    const draw = (f) => { const c = new window.OffscreenCanvas(W, H); const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); f(g); return g.getImageData(0, 0, W, H).data; };
+    const a = draw((g) => g.drawImage(img, 0, 0, W, H));
+    const doc = await window.__app.openBytes(await s.toPdf(d, { data: false }), 'cmp.pdf', { unsaved: true });
+    const pg = doc.page(0); const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const vp = pg.getViewport({ scale: 1 }); await pg.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: pg.getViewport({ scale: W / vp.width }), background: 'white' }).promise;
+    const b = draw((g) => g.drawImage(c, 0, 0)); let n = 0; const near = z > 1 ? [0, -4, 4, -W * 4, W * 4] : [0];
+    const off = (p, i, q, k) => Math.max(Math.abs(p[i] - q[k]), Math.abs(p[i + 1] - q[k + 1]), Math.abs(p[i + 2] - q[k + 2])) > 90;
+    for (let i = 0; i < a.length; i += 4) if (near.every((k) => off(a, i, b, i + k)) || near.every((k) => off(b, i, a, i + k))) n++;
+    doc.dirty = false; await window.__app.closeDoc(doc, true);
+    return n / (W * H);
+  }, zoom);
+
+  step('Studio: new design from the home page, drawing, text, undo', async () => {
+    await realMouse(false);
+    await closeAll(); await page.evaluate(() => window.__app.showHome());
+    await page.click('#view-home [data-design="a5"]');
+    await page.waitForSelector('.st-new');
+    assert.ok(await page.$eval('[data-format="a5"]', (e) => e.classList.contains('on')));
+    await page.click('.st-new .st-seg button:text-is("Landscape")');
+    assert.equal(await page.inputValue('[data-field="width"]'), '210 mm');
+    await page.click('.st-new .st-seg button:text-is("Portrait")'); await shot('studio-new');
+    await page.click('.st-new [data-ok]'); await page.waitForSelector('#view-studio:not([hidden]) .st-paper');
+    assert.match(await page.textContent('.st-size'), /A5 portrait · 3 mm bleed/);
+    assert.equal(await page.textContent('#tabs .tab.active .name'), 'Design 1.pdf');
+    // A rectangle over the bleed (snaps to it), an ellipse, a line.
+    await page.click('#st-bar [data-st="shape"]'); await page.click('.ctx button:text-is("Rectangle")');
+    await stDrag([-7, -7], [426, 602]);
+    let o = await stObjects(); assert.equal(o.length, 1); near(o[0].x, -8.5, 0.05, 'snapped to the bleed'); near(o[0].w, 419.5 + 17, 0.1, 'as wide as page and bleed');
+    await page.click('[data-colors="fill"] [data-color="#f6b756"]');
+    await page.keyboard.press('o'); await stDrag([100, 300], [220, 420]);
+    await page.keyboard.press('l'); await stDrag([50, 500], [350, 520], ['Shift']);
+    o = await stObjects(); assert.deepEqual(o.map((x) => x.type), ['shape', 'shape', 'line']); assert.equal(o[2].rot, 0, 'Shift: straight line'); assert.equal(o[0].fill, '#f6b756');
+    // Text: typed with the keyboard, breaks like the PDF, height follows.
+    await page.keyboard.press('t'); await stDrag([40, 60], [300, 100]);
+    await page.keyboard.type('Musik im Obstgarten');
+    await page.waitForFunction(() => window.__app.studio.doc.objects[3]?.text === 'Musik im Obstgarten' && window.__app.studio.nodes.get(window.__app.studio.doc.objects[3].id).el.querySelector('path'));
+    await page.fill('[data-sp="size"]', '48'); await page.keyboard.press('Enter'); await wait(150);
+    o = await stObjects(); assert.equal(o[3].style.size, 48); assert.ok(o[3].h > 90, `two lines high: ${o[3].h}`); near(o[3].y, 60, 4, 'top edge stays');
+    await page.keyboard.press('Escape'); await page.evaluate(() => window.__app.studio.focus());
+    await shot('studio-edit');
+    // Click into the text, Home and End follow the set lines, undo while typing.
+    const [tx, ty] = await stPt(o[3].x + 20, o[3].y + 30);
+    await page.mouse.dblclick(tx, ty); await wait(80);
+    assert.ok(await st((s) => !!s.edit));
+    await page.keyboard.press('Control+Home'); await page.keyboard.press('End'); const end = await page.$eval('.st-keys', (e) => e.selectionStart);
+    assert.ok(end > 5 && end < 19, `end of the first line: ${end}`);
+    await page.keyboard.press('ArrowDown'); assert.ok(await page.$eval('.st-keys', (e) => e.selectionStart) > end, 'line below'); await page.keyboard.press('End'); assert.equal(await page.$eval('.st-keys', (e) => e.selectionStart), 19);
+    await page.keyboard.type('!'); await run('undo'); await wait(80);
+    assert.equal(await page.$eval('.st-keys', (e) => e.value), 'Musik im Obstgarten');
+    await page.keyboard.press('Escape');
+    // Undo to the empty page and back.
+    for (let i = 0; i < 12; i++) await run('undo');
+    await wait(100); assert.equal((await stObjects()).length, 0);
+    for (let i = 0; i < 12; i++) await run('redo');
+    await wait(100); assert.equal((await stObjects()).length, 4); assert.equal((await stObjects())[3].text, 'Musik im Obstgarten!'); await run('undo');
+  });
+  step('Studio: move, snap, resize, turn, align, group, copy, layers', async () => {
+    const id = (i) => st((s, d, n) => d.objects[n].id, i);
+    // The background is locked in the layers list: it stays when dragged.
+    const bg = await id(0); await page.hover(`[data-layer="${bg}"]`); await page.click(`[data-layer="${bg}"] [data-flag="locked"]`);
+    await stDrag([20, 200], [60, 240]); near((await stObjects())[0].x, -8.5, 0.05, 'locked background');
+    // Ellipse: snaps to the middle of the page.
+    await stDrag([160, 360], [211, 361]); let o = await stObjects(); near(o[1].x + o[1].w / 2, 419.53 / 2, 0.05, 'snapped to the middle');
+    const c = await st((s, d) => { s.select([d.objects[1].id]); const r = s.over.querySelector('[data-h="1,1"]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+    await page.mouse.move(...c); await page.mouse.down(); await page.mouse.move(c[0] + 40, c[1] + 10, { steps: 4 }); await page.mouse.up(); await wait(60);
+    const p = await stObjects(); near(p[1].x, o[1].x, 0.01, 'left edge stays'); assert.ok(p[1].w > o[1].w + 10);
+    const t = await st((s) => { const r = s.over.querySelector('[data-h="turn"]').getBoundingClientRect(); const b = s.over.querySelector('.frame').getBoundingClientRect(); return [r.left + 5, r.top + 5, b.left + b.width / 2, b.top + b.height / 2]; });
+    await page.mouse.move(t[0], t[1]); await page.mouse.down(); await page.mouse.move(t[2] + 200, t[3], { steps: 6 }); await page.mouse.up(); await wait(60);
+    assert.equal((await stObjects())[1].rot, 90);
+    // Typed values, with units.
+    await page.fill('[data-sp="x"]', '2 cm'); await page.keyboard.press('Enter'); near((await stObjects())[1].x, 56.69, 0.05, 'X in cm');
+    // Align two objects, group them, move together.
+    const a = await id(1); const b = await id(2);
+    await page.click(`[data-layer="${a}"]`); await page.click(`[data-layer="${b}"]`, { modifiers: ['Control'] });
+    await page.click('#st-right [title="Align left edges"]');
+    const lefts = await st((s, d) => d.selected().map((q) => { const r = q.type === 'line' ? q.x : q.x + q.w / 2 - q.h / 2; return r; })); near(lefts[0], lefts[1], 0.05, 'aligned');
+    await page.keyboard.press('Control+g'); o = await stObjects(); assert.ok(o[1].group && o[1].group === o[2].group);
+    await page.keyboard.press('Escape'); await page.keyboard.press('Control+g');
+    await st((s, d) => s.select([d.objects[1].id])); assert.equal(await st((s, d) => d.sel.size), 2, 'the group is selected together');
+    await page.keyboard.press('ArrowRight'); const q = await stObjects(); near(q[1].x - o[1].x, 2.835, 0.01, 'moved'); near(q[2].x - o[2].x, 2.835, 0.01, 'moved together');
+    // Copy and paste, delete, order.
+    await page.keyboard.press('Control+c'); await page.keyboard.press('Control+v'); await page.waitForFunction(() => window.__app.studio.doc.objects.length === 6);
+    const copy = await stObjects(); assert.notEqual(copy[4].group, copy[1].group);
+    await page.keyboard.press('Delete'); assert.equal((await stObjects()).length, 4);
+    const front = await id(3); await page.click(`[data-layer="${front}"]`); await run('toggle-grid'); await wait(50); await run('toggle-grid');
+    await page.keyboard.press('Control+Shift+ArrowDown'); assert.equal((await stObjects())[0].id, front); await run('undo');
+    assert.equal(await page.$$eval('.st-layer', (l) => l.length), 3, 'a group is one entry'); await page.click('.st-layer .chev');
+    await page.dragAndDrop(`[data-layer="${a}"]`, `[data-layer="${front}"]`); await wait(100); assert.equal((await stObjects())[3].id, a, 'dragged to the front');
+    await run('undo');
+    // A guide from the ruler.
+    const r = await page.$eval('.st-ruler.v', (e) => { const x = e.getBoundingClientRect(); return [x.left + 8, x.top + 300]; }); const g = await stPt(100, 0);
+    await page.mouse.move(...r); await page.mouse.down(); await page.mouse.move(g[0], r[1], { steps: 5 }); await page.mouse.up(); await wait(60);
+    near((await st((s, d) => d.design.guides))[0].p, 100, 1, 'guide');
+    await shot('studio-objects');
+  });
+  step('Studio: pictures, pages, save, reopen, other readers', async () => {
+    await page.evaluate(async () => {
+      const c = new window.OffscreenCanvas(400, 200); const g = c.getContext('2d'); g.fillStyle = '#1f5a4c'; g.fillRect(0, 0, 400, 200); g.clearRect(0, 0, 100, 100);
+      window.__png = [...new Uint8Array(await (await c.convertToBlob()).arrayBuffer())];
+    });
+    fs.writeFileSync(file('hill.png'), Buffer.from(await page.evaluate(() => window.__png)));
+    await setDialogs({ open: [file('hill.png')] });
+    await page.click('#st-bar [data-st="image"]'); await page.waitForFunction(() => window.__app.studio.doc.objects.length === 5);
+    const o = (await stObjects())[4]; near(o.w / o.h, 2, 0.001, 'proportions');
+    const h1 = await st((s) => { const r = s.over.querySelector('[data-h="1,0"]').getBoundingClientRect(); return [r.left + 4, r.top + 4]; });
+    await page.mouse.move(...h1); await page.mouse.down(); await page.mouse.move(h1[0] - 60, h1[1], { steps: 4 }); await page.mouse.up(); await wait(60);
+    const cut = (await stObjects())[4]; assert.ok(cut.crop.w < 0.95 && cut.h === o.h, 'cropped, not squeezed');
+    // Second page with the same content, moved first.
+    await page.waitForFunction(() => document.querySelectorAll('.st-page').length === 1);
+    await st((s) => s.addPage(0)); await page.waitForFunction(() => document.querySelectorAll('.st-page').length === 2);
+    assert.equal(await page.textContent('.st-controls .of'), '2 of 2');
+    await st((s) => { s.goto(1); s.remove(); s.selectAll(); s.remove(); }); assert.ok((await stObjects()).every((x) => x.locked), 'locked objects stay');
+    await setDialogs({ save: file('flyer.pdf') }); await run('save'); await page.waitForFunction(() => window.__app.studio.doc.path && !window.__app.studio.doc.dirty);
+    assert.equal(await page.textContent('#tabs .tab.active .name'), 'flyer.pdf');
+    const before = await st((s, d) => JSON.stringify(d.design));
+    // Independent reader: text, size, picture.
+    const pdf = await open(fs.readFileSync(file('flyer.pdf'))); assert.equal(pdf.numPages, 2);
+    assert.match((await textOf(pdf, 1)).replace(/\s+/g, ' '), /Musik im Obstgarten/);
+    const v = (await pdf.getPage(1)).view; near(v[2] - v[0], 419.53, 0.1, 'page width without bleed');
+    // Closed and opened again: the same design.
+    await closeAll(); await page.evaluate((p) => window.__app.openPath(p), file('flyer.pdf'));
+    await page.waitForSelector('#view-studio:not([hidden])'); assert.deepEqual(JSON.parse(await st((s, d) => JSON.stringify(d.design))), JSON.parse(before));
+    await page.waitForFunction(() => document.querySelector('.st-art image')); await wait(200); await shot('studio-reopened');
+    // As it looks on the screen and in the PDF: the same picture.
+    const diff = await stCompare();
+    assert.ok(diff < 0.004, `screen and PDF look the same: ${(diff * 100).toFixed(2)} % different`);
+  });
+  step('Studio: formats, styles, lists, columns, text that flows on, hyphenation, shadow', async () => {
+    await closeAll(); await page.evaluate(() => window.__app.showHome());
+    await page.click('#view-home [data-design="a5"]'); await page.click('.st-new [data-ok]'); await page.waitForSelector('#view-studio:not([hidden]) .st-paper');
+    const K = () => page.$eval('.st-keys', (e) => [e.selectionStart, e.selectionEnd, e.value]); const type = (t) => page.keyboard.type(t); const press = async (...k) => { for (const x of k) await page.keyboard.press(x); };
+    const drawn = () => page.waitForFunction(() => { const s = window.__app.studio; return s.doc.objects.filter((o) => o.type === 'text').every((o) => s.doc.setting(o, s.fonts, s.ready)?.lay.lines.length); });
+    // A title in a named style, then body text; Ctrl+B in between for what is typed next.
+    await press('t'); await stDrag([30, 30], [390, 60]); await type('Sommer im Obstgarten'); await page.selectOption('[data-sp="ps"]', 'title'); await press('Enter');
+    await page.selectOption('[data-sp="ps"]', 'body'); await type('Wir feiern '); await press('Control+b'); await type('drei'); await press('Control+b'); await type(' Tage.');
+    let [o] = await stObjects(); assert.deepEqual(o.paras, [{ ps: 'title' }, { ps: 'body' }]); assert.deepEqual(o.spans, [{ a: 32, b: 36, bold: true }], JSON.stringify(o.spans));
+    assert.equal(await page.inputValue('[data-sp="size"]'), '11 pt', 'the panel shows the paragraph at the cursor');
+    // A list: Enter goes on, Tab one level down, Enter in an empty entry ends it.
+    await press('Enter'); await page.click('#st-right [title="Numbered list"]'); await type('Musik'); await press('Enter', 'Tab'); await type('Chor'); await press('Enter', 'Enter', 'Enter');
+    [o] = await stObjects(); assert.equal(o.text, 'Sommer im Obstgarten\nWir feiern drei Tage.\nMusik\nChor\n'); assert.deepEqual(o.paras.slice(2).map((p) => [p.list || '', p.level || 0]), [['number', 0], ['number', 1], ['', 0]]);
+    await press('Shift+Enter'); assert.equal((await K())[2].slice(-1).charCodeAt(0), 0x2028, 'line break inside the paragraph'); await press('Backspace'); await press('Backspace');
+    // The marked word gets a color; typing in it keeps it. Undo.
+    await page.evaluate(() => { const t = document.querySelector('.st-keys'); t.focus(); t.setSelectionRange(10, 20); }); await page.click('[data-colors="text"] [data-color="#e9724c"]');
+    assert.equal((await stObjects())[0].spans[0].color, '#e9724c'); assert.equal((await K()).slice(0, 2).join(), '10,20', 'still marked');
+    await page.selectOption('[data-sp="cs"]', 'accent'); assert.deepEqual((await stObjects())[0].spans[0], { a: 10, b: 20, cs: 'accent' }); await run('undo'); assert.equal((await stObjects())[0].spans[0].color, '#e9724c');
+    await press('Escape'); await drawn();
+    // A changed style reaches the text (no selection: the list of styles).
+    await press('Escape'); await page.click('[data-style="title"]'); await page.fill('[data-sp="size"]', '30'); await press('Enter'); await wait(100); await shot('studio-style');
+    assert.equal(await st((s, d) => { const t = d.setting(d.objects[0], s.fonts, s.ready); return t.lay.lines[0].r.size; }), 30); await page.click('#st-right [title="Back"]');
+    // Two columns with a long text that does not fit: the red mark continues it in a drawn frame, then on new pages.
+    const long = Array.from({ length: 14 }, (_, i) => `Beim ${i + 1}. Überraschungskonzert spielen Nachbarschaftsorchester und Blasmusikgesellschaften unter den Apfelbäumen, danach gibt es Kartoffelsuppe und Zwetschgenkuchen.`).join('\n');
+    await press('t'); await stDrag([30, 300], [390, 420]); await page.evaluate((t) => { const k = document.querySelector('.st-keys'); k.value = t; k.setSelectionRange(0, t.length); k.dispatchEvent(new window.InputEvent('input')); }, long); await press('Escape');
+    await page.selectOption('[data-sp="valign"]', 'top'); await page.fill('[data-sp="h"]', '40 mm'); await press('Enter'); await page.fill('[data-sp="cols"]', '2'); await press('Enter');
+    await page.selectOption('[data-sp="hyphens"]', 'de'); await page.click('#st-right [title="Justified"]'); await page.fill('[data-sp="size"]', '10'); await press('Enter');
+    await page.waitForFunction(() => { const s = window.__app.studio; const t = s.doc.setting(s.doc.objects[1], s.fonts, s.ready); return t?.lay.over && t.lay.lines.some((l) => l.extra.length) && s.over.querySelector('.port.over'); });
+    await shot('studio-columns');
+    const port = await page.$eval('.st-over .port', (e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }); await page.mouse.click(...port); assert.equal(await st((s) => s.tool), 'link');
+    await stDrag([30, 440], [390, 560]); o = await stObjects(); assert.equal(o.length, 3); assert.equal(o[1].next, o[2].id); assert.equal(o[2].cols, 2); await page.waitForSelector('.st-over .flow', { state: 'attached' });
+    await page.click('.st-flow button:has-text("new pages")'); await wait(200);
+    const n = await st((s, d) => d.design.pages.length); assert.ok(n >= 2); const t = await st((s, d) => { const q = d.setting(d.objects[1], s.fonts, s.ready); return [q.lay.over, q.frames.length]; }); assert.deepEqual(t, [false, n + 1]);
+    // The cursor moves through the frames; the page follows.
+    await page.mouse.dblclick(...await stPt(60, 310)); await press('Control+End'); await wait(100); assert.equal(await page.textContent('.st-controls .of'), `${n} of ${n}`);
+    await type(' Ende'); assert.ok((await st((s) => s.edit.o.text)).endsWith(' Ende')); await run('undo'); await press('Control+Home'); await wait(60); assert.equal(await page.textContent('.st-controls .of'), `1 of ${n}`); await press('Escape');
+    // Copying the second frame takes the part it shows; deleting the first one passes the text on.
+    await st((s, d) => s.select([d.objects[2].id])); await press('Control+j'); o = await stObjects(); assert.ok(o[3].text.length > 50 && long.includes(o[3].text) && !o[3].next); await press('Delete');
+    await st((s, d) => s.select([d.objects[1].id])); await press('Delete'); o = await stObjects(); assert.equal(o[1].text, long); await run('undo'); assert.equal((await stObjects())[2].text, '');
+    // Shadow and outline.
+    await st((s, d) => s.select([d.objects[0].id])); await page.click('.st-more summary'); await page.click('[data-colors="shadow"] [data-color="#181210"]'); await page.click('[data-colors="outline"] [data-color="#f6b756"]');
+    o = await stObjects(); assert.equal(o[0].style.shadow.color, '#181210'); assert.equal(o[0].style.outline.color, '#f6b756'); assert.ok(await page.$$eval('.st-art [stroke-linejoin="round"]', (l) => l.length) >= 2);
+    await drawn(); await shot('studio-text');
+    const diff = await stCompare(4); assert.ok(diff < 0.003, `screen and PDF look the same: ${(diff * 100).toFixed(2)} % different`);
+    // Saved, opened again, unchanged.
+    const before = await st((s, d) => JSON.stringify(d.design)); await setDialogs({ save: file('text.pdf') }); await run('save'); await page.waitForFunction(() => !window.__app.studio.doc.dirty);
+    await closeAll(); await page.evaluate((p) => window.__app.openPath(p), file('text.pdf')); await page.waitForSelector('#view-studio:not([hidden])'); assert.deepEqual(JSON.parse(await st((s, d) => JSON.stringify(d.design))), JSON.parse(before)); await drawn();
+  });
+  step('Studio: templates, palettes and the Swiss QR-bill', async () => {
+    await closeAll(); await page.evaluate(() => { window.__app.settings.studioLang = 'en'; window.__app.showHome(); });
+    // The home page shows the templates with pictures (they come in idle time after start).
+    await page.waitForSelector('#view-home .home-templates [data-template="invoice"] .st-tpic svg', { timeout: 20000 });
+    await page.click('#view-home [data-template="invoice"]'); await page.waitForSelector('.st-gallery .st-template.on[data-template="invoice"]');
+    assert.equal(await page.$$eval('.st-gallery .st-template', (l) => l.length), 10);
+    await page.click('.st-gallery [data-palette="coral"]'); await page.selectOption('.st-gallery [data-field="lang"]', 'de'); await page.click('.st-gallery [data-ok]');
+    await page.waitForSelector('#view-studio:not([hidden]) .st-paper');
+    assert.equal(await page.textContent('#tabs .tab.active .name'), 'Invoice with QR-bill 1.pdf');
+    let d = await st((s, x) => ({ palette: x.design.palette, bill: x.objects.find((o) => o.type === 'qrbill'), h: x.design.height, texts: x.objects.filter((o) => o.type === 'text').map((o) => o.text).join(' ') }));
+    assert.equal(d.palette, 'coral'); assert.ok(d.texts.includes('Rechnung Nr. 2026-041'), 'German sample texts');
+    assert.ok(Math.abs(d.bill.y + d.bill.h - d.h) < 0.01, 'the payment part is at the bottom'); assert.equal(d.bill.bill.amount, '1128.40');
+    // The code in the PDF reads back with the data of the bill.
+    const readPdf = () => page.evaluate(async () => {
+      const s = window.__app.studio; const doc = await window.__app.openBytes(await s.toPdf(s.doc, { data: false }), 'q.pdf', { unsaved: true });
+      const pg = doc.page(0); const vp = pg.getViewport({ scale: 150 / 72 }); const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+      await pg.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp, background: 'white' }).promise;
+      const y = Math.round(c.height - (105 / 25.4) * 150); const im = c.getContext('2d').getImageData(0, y, c.width, c.height - y);
+      doc.dirty = false; await window.__app.closeDoc(doc, true);
+      return { w: im.width, h: im.height, data: Array.from(im.data) };
+    });
+    const code = async () => { const px = await readPdf(); return require('jsqr')(Uint8ClampedArray.from(px.data), px.w, px.h)?.data ?? null; };
+    let text = await code(); assert.ok(text && text.startsWith('SPC\n0200\n1\nCH6131999000012345678\nS\nGartenwerk Seldwyla'), text); assert.ok(text.includes('\n1128.40\nCHF\nS\nSimone Beispiel\n'));
+    // The fields: a wrong IBAN is named and the code is not drawn until it is right.
+    await st((s, x) => s.select([x.objects.find((o) => o.type === 'qrbill').id])); await page.waitForSelector('[data-sp="bill-account"]');
+    const fill = async (k, v) => { await page.fill(`[data-sp="bill-${k}"]`, v); await page.keyboard.press('Enter'); };
+    await fill('account', 'CH61 3199 9000 0123 4567 9'); await page.waitForSelector('.st-errors li[data-field="account"]'); assert.ok(await page.$('.st-art .st-qr-missing'));
+    await fill('account', 'CH90 0099 9000 0123 4567 8'); await page.waitForSelector('.st-errors li[data-field="reference"]');
+    await page.click('#st-right button:has-text("Make one from a number")'); await page.fill('.dlg [data-field="n"]', '2026 041'); await page.click('.dlg .btn.primary');
+    await page.waitForFunction(() => !document.querySelector('.st-errors li')); assert.equal(await page.inputValue('[data-sp="bill-reference"]'), 'RF472026041');
+    // Without amount and payer: fields to fill in by hand; English headings.
+    await fill('amount', ''); for (const k of ['name', 'street', 'number', 'zip', 'town']) await fill(`debtor.${k}`, '');
+    await page.selectOption('[data-sp="bill-lang"]', 'en'); await wait(200);
+    text = await code(); assert.ok(text.includes('\nRF472026041\n') && text.includes('\n\nCHF\n\n\n\n\n\n\n\nSCOR\n'), text);
+    let diff = await stCompare(4); assert.ok(diff < 0.003, `screen and PDF: ${(diff * 100).toFixed(2)} %`);
+    await shot('studio-qrbill');
+    // Another palette for the whole design; undo brings the old one back.
+    await st((s) => s.select([])); await page.click('#st-right [data-palette="sage"]');
+    d = await st((s, x) => JSON.stringify(x.design)); assert.ok(d.includes('"palette":"sage"') && d.includes('#557a5f') && !d.includes('#d9583b'));
+    await run('undo'); assert.ok((await st((s, x) => JSON.stringify(x.design))).includes('#d9583b'));
+    // Saved and opened again: the same design; the bill cannot be moved.
+    await setDialogs({ save: file('invoice.pdf') }); await run('save'); await page.waitForFunction(() => !window.__app.studio.doc.dirty);
+    const before = await st((s, x) => JSON.stringify(x.design)); await closeAll();
+    await page.evaluate((p) => window.__app.openPath(p), file('invoice.pdf')); await page.waitForSelector('#view-studio:not([hidden])');
+    assert.deepEqual(JSON.parse(await st((s, x) => JSON.stringify(x.design))), JSON.parse(before));
+    const id = await st((s, x) => x.objects.find((o) => o.type === 'qrbill').id); await st((s, x, i) => s.select([i]), id);
+    await page.keyboard.press('ArrowUp'); assert.ok(await st((s, x) => { const o = x.objects.find((q) => q.type === 'qrbill'); return Math.abs(o.y + o.h - x.design.height) < 0.01; }), 'stays at the bottom');
+    // A new A4 design: the QR-bill button brings the last account holder.
+    await closeAll(); await page.evaluate(() => window.__app.showHome());
+    await page.click('#view-home [data-design="a4"]'); await page.click('.st-new [data-ok]'); await page.waitForSelector('#view-studio:not([hidden]) .st-paper');
+    await page.click('#st-bar [data-st="qrbill"]'); await page.waitForSelector('[data-sp="bill-account"]');
+    assert.equal(await page.inputValue('[data-sp="bill-creditor.name"]'), 'Gartenwerk Seldwyla'); assert.equal(await page.inputValue('[data-sp="bill-account"]'), 'CH90 0099 9000 0123 4567 8');
+    await page.evaluate(() => { window.__app.docs.forEach((x) => { x.dirty = false; }); });
+  });
+  step('Studio: check for print; export as PDF for print, PDF, PNG and JPEG', async () => {
+    await closeAll(); await page.evaluate(() => window.__app.showHome());
+    await page.click('#view-home [data-design="a5"]'); await page.click('.st-new [data-ok]'); await page.waitForSelector('#view-studio:not([hidden]) .st-paper');
+    const MMt = 72 / 25.4;
+    const ids = await st((s, x, M) => {
+      const P = x.design.pages[0].objects; const add = (o) => { P.push(o); return o.id; };
+      const mk = (type, props) => ({ id: `t${Math.random().toString(36).slice(2, 8)}`, rot: 0, opacity: 1, ...props, type });
+      const style = { family: 'Open Sans', size: 14, bold: false, italic: false, underline: false, color: '#181210', spacing: 0, outline: null, shadow: null, align: 'left', line: 120, before: 0, after: 0, indent: 0, first: 0, list: '', level: 0, hyphens: '', keep: false };
+      const r = {
+        back: add(mk('shape', { shape: 'rect', x: 0, y: 0, w: x.design.width, h: 80, fill: '#0e7c86', stroke: null, strokeW: 1, dash: 'solid', radius: 0 })),
+        title: add(mk('text', { x: 30, y: 120, w: 300, h: 40, text: 'Sommerfest', style: { ...style, size: 28 }, valign: 'top', auto: true, cols: 1, gap: 12 })),
+        over: add(mk('text', { x: 30, y: 200, w: 80, h: 18, text: 'Viel zu viel Text für diesen kleinen Rahmen, er geht weiter und weiter', style, valign: 'top', auto: false, cols: 1, gap: 12 })),
+      };
+      x.changed(); return r;
+    }, MMt);
+    // The check lists the text that does not fit first, and shows it on a click.
+    await page.click('#st-bar [data-st="check"]'); await page.waitForSelector('.st-check .st-finding');
+    const found = await page.$$eval('.st-check .st-finding', (l) => l.map((b) => [b.dataset.level, b.dataset.id, b.textContent]));
+    assert.deepEqual(found[0].slice(0, 2), ['error', ids.over], JSON.stringify(found));
+    assert.ok(found.some(([lv, id, t]) => lv === 'warn' && id === ids.back && /not into the bleed/.test(t)), 'the colored band ends at the edge');
+    assert.ok(found.some(([lv, , t]) => lv === 'info' && /black ink only/.test(t)));
+    assert.ok(!found.some(([, id]) => id === ids.title), 'nothing about the good title');
+    await shot('studio-check');
+    await page.click(`.st-check .st-finding[data-id="${ids.over}"]`); await page.waitForFunction(() => !document.querySelector('.st-check'));
+    assert.deepEqual(await st((s, x) => [...x.sel]), [ids.over]);
+    // Fixed: the frame grows with its text, the band goes into the bleed.
+    await st((s, x, i) => { x.edit(() => { const o = x.any(i.over); o.auto = true; o.w = 300; const b = x.any(i.back); b.x = -x.design.bleed; b.y = -x.design.bleed; b.w = x.design.width + 2 * x.design.bleed; b.h = 80 + x.design.bleed; }); }, ids);
+    await page.click('#st-bar [data-st="check"]'); await page.waitForSelector('.st-check .st-check-head.ok');
+    assert.deepEqual(await page.$$eval('.st-check .st-finding', (l) => l.map((b) => b.dataset.level)), ['info']);
+    await page.click('.st-check .btn.primary');
+    // PDF for print: no question when nothing is wrong; bleed, trim marks, black text in black ink, no design data.
+    await page.click('#st-bar [data-st="export"]'); await page.waitForSelector('.st-export .st-kind.on[data-kind="print"]');
+    assert.ok(await page.isHidden('.st-export [data-field="dpi"]') && await page.isVisible('.st-export [data-field="marks"]'));
+    await shot('studio-export');
+    await setDialogs({ save: file('fest-print.pdf') }); await page.click('.st-export [data-ok]');
+    await page.waitForFunction(() => !document.querySelector('.scrim')); await idle(); await wait(300);
+    const pd = await PDFDocument.load(fs.readFileSync(file('fest-print.pdf'))); const pg = pd.getPage(0);
+    const box = (k) => pg.node.lookup(PDFName.of(k)).asArray().map((v) => v.asNumber());
+    const trim = box('TrimBox'); const media = box('MediaBox'); const b3 = 3 * MMt;
+    assert.ok(Math.abs(trim[2] - trim[0] - 148 * MMt) < 0.05 && media[0] < trim[0] - b3 - 20, `boxes ${trim} ${media}`);
+    const raw = fs.readFileSync(file('fest-print.pdf')).toString('latin1'); assert.ok(!raw.includes('DPStudio'), 'no design data');
+    const streams = []; for (const [, obj] of pd.context.enumerateIndirectObjects()) if (obj.dict && obj.contents) { try { streams.push(Buffer.from(decodePDFRawStream(obj).decode()).toString('latin1')); } catch { /* not decodable */ } }
+    assert.ok(streams.some((c) => /0 0 0 1 k/.test(c)), 'black text in black ink'); assert.ok(streams.some((c) => /PrinterMarks/.test(c)), 'trim marks');
+    // A problem asks before exporting; "Back to the design" exports nothing.
+    await st((s, x, i) => { x.edit(() => { const o = x.any(i.title); o.x = x.design.width - 60; }); }, ids);
+    await page.click('#st-bar [data-st="export"]'); await page.click('.st-export [data-kind="pdf"]');
+    await setDialogs({ save: file('fest-share.pdf') }); await page.click('.st-export [data-ok]');
+    await page.waitForSelector('.st-check .st-finding[data-level="error"]'); await page.click('.st-check .btn:not(.primary)');
+    await page.waitForFunction(() => !document.querySelector('.scrim')); assert.ok(!fs.existsSync(file('fest-share.pdf')));
+    await page.click('#st-bar [data-st="export"]'); await page.waitForSelector('.st-export .st-kind.on[data-kind="pdf"]'); await page.click('.st-export [data-ok]');
+    await page.click('.st-check [data-ok]'); await page.waitForFunction(() => !document.querySelector('.scrim')); await idle(); await wait(300);
+    const share = await PDFDocument.load(fs.readFileSync(file('fest-share.pdf'))); assert.ok(!fs.readFileSync(file('fest-share.pdf')).toString('latin1').includes('DPStudio'));
+    assert.ok(Math.abs(share.getPage(0).getCropBox().width - 148 * MMt) < 0.05, 'the trimmed page');
+    // Pictures: one page as PNG with the bleed at 150 dpi; two pages as JPEG into a folder.
+    await st((s, x, i) => { x.edit(() => { x.any(i.title).x = 30; }); }, ids);
+    await page.click('#st-bar [data-st="export"]'); await page.click('.st-export [data-kind="png"]');
+    await page.selectOption('.st-export [data-field="dpi"]', '150'); await page.check('.st-export [data-field="bleed"]');
+    await setDialogs({ save: file('fest.png') }); await page.click('.st-export [data-ok]');
+    await page.waitForFunction(() => !document.querySelector('.scrim')); await idle(); await wait(300);
+    const png = fs.readFileSync(file('fest.png')); const W = png.readUInt32BE(16); const H = png.readUInt32BE(20);
+    assert.ok(Math.abs(W - Math.round((154 / 25.4) * 150)) <= 1 && Math.abs(H - Math.round((216 / 25.4) * 150)) <= 1, `PNG ${W} x ${H}`);
+    assert.ok(png.includes(Buffer.from('pHYs')), 'resolution stored');
+    await st((s) => s.addPage()); const dir = path.join(work, 'fest-jpg'); fs.mkdirSync(dir, { recursive: true });
+    await page.click('#st-bar [data-st="export"]'); await page.click('.st-export [data-kind="jpeg"]'); await page.selectOption('.st-export [data-field="pages"]', 'all');
+    await setDialogs({ open: [dir] }); await page.click('.st-export [data-ok]');
+    await page.waitForFunction(() => !document.querySelector('.scrim')); await idle(); await wait(300);
+    const jpgs = fs.readdirSync(dir).sort(); assert.ok(jpgs.length === 2 && /_P001\.jpg$/.test(jpgs[0]) && /_P002\.jpg$/.test(jpgs[1]), jpgs.join());
+    assert.equal(fs.readFileSync(path.join(dir, jpgs[1]))[0], 0xff, 'JPEG');
+    await page.evaluate(() => { window.__app.docs.forEach((x) => { x.dirty = false; }); });
+  });
+  step('Studio: changed by another program, PDF copy, print, recovery, dark appearance', async () => {
+    await closeAll();
+    const d = await PDFDocument.load(fs.readFileSync(file('flyer.pdf'))); d.getPage(0).drawText('Nachtrag', { x: 50, y: 50 }); fs.writeFileSync(file('changed.pdf'), await d.save());
+    page.evaluate((p) => window.__app.openPath(p), file('changed.pdf')); await choose('Edit a copy of the design'); await page.waitForSelector('#view-studio:not([hidden])');
+    assert.deepEqual(await st((s, x) => [x.path, x.name, x.dirty]), [null, 'changed (design).pdf', true], 'the changed file is never overwritten'); await closeAll();
+    page.evaluate((p) => window.__app.openPath(p), file('changed.pdf')); await choose('Open as PDF'); await page.waitForSelector('#view-doc:not([hidden])'); await rendered();
+    await page.evaluate((p) => window.__app.openPath(p), file('flyer.pdf')); await page.waitForSelector('#view-studio:not([hidden])');
+    assert.equal(await page.evaluate(() => window.__app.docs.length), 2);
+    const out = await page.evaluate(async () => { const r = await window.__app.studio.print({ which: 'all', subset: 'all', paper: 'a4', layout: 'size', fit: 'fit', orient: 'auto', color: 'color', duplex: 'simplex', content: 'doc', dpi: 100, copies: 1 }, { toPdf: true }); return !!r; });
+    assert.ok(out, 'printed');
+    await run('view-rotate', 90); await page.waitForSelector('.toast:has-text("Open as PDF")');
+    await page.click('#st-bar [data-st="pdf"]'); await page.waitForSelector('#view-doc:not([hidden])'); await rendered();
+    assert.equal(await page.textContent('#tabs .tab.active .name'), 'flyer (PDF).pdf');
+    assert.ok(!Buffer.from(await page.evaluate(() => [...window.__app.doc.bytes])).includes('DPStudio'));
+    // Autosave copies a changed design; the copy opens in Studio again.
+    await page.click('#tabs .tab:has-text("flyer.pdf")'); await page.waitForSelector('#view-studio:not([hidden])');
+    await st((s) => s.addPage()); assert.equal(await page.evaluate(() => window.__app.autosave.tick(true)), 2);
+    const list = await page.evaluate(() => window.dp.autosaveList()); assert.ok(list.some((x) => x.name === 'flyer.pdf'));
+    const back = await page.evaluate(async () => { const x = (await window.dp.autosaveList()).find((q) => q.name === 'flyer.pdf'); const r = await window.__app.openDesign(await window.dp.autosaveRead(x.id), 'again.pdf', null, { unsaved: true }); return [r.studio, r.dirty, r.design.pages.length]; });
+    assert.deepEqual(back, [true, true, 3]);
+    await page.evaluate(() => { const a = window.__app; a.settings.appearance = 'dark'; a.applyAppearance(); a.studio.goto(0); a.studio.refresh(); }); await wait(400); await shot('studio-dark');
+    const colors = await page.evaluate(() => [getComputedStyle(document.querySelector('#st-right')).backgroundColor, getComputedStyle(document.querySelector('.st-paper')).fill]);
+    assert.notEqual(colors[0], 'rgb(255, 255, 255)'); assert.equal(colors[1], 'rgb(255, 255, 255)', 'paper stays white');
+    await page.evaluate(() => { const a = window.__app; a.settings.appearance = 'light'; a.applyAppearance(); });
+    await closeAll(); assert.equal(await page.evaluate(() => window.__app.view), 'home');
+    await realMouse(true);
   });
 
   let failed = 0;

@@ -2,6 +2,49 @@
 
 All notable changes to DocPilot are listed here, newest first.
 
+## 1.4.0 (2026-12-16)
+
+### New
+
+- **DocPilot Studio: design your own documents.** A new area for flyers, posters, cards and letters, offline like
+  everything in DocPilot. "New design" (home page, File menu, Ctrl+N) starts with A3 to A6, Letter, business card, DL
+  card, label, square or your own size, with bleed. On the page: text frames, images, shapes and lines; move, resize,
+  turn, crop, align and distribute them, with guides, grid and snapping. Layers can be ordered, named, locked and
+  hidden; objects can be grouped. Several pages, undo and redo.
+- **A design is a normal PDF.** Every PDF program shows and prints it. Opened in DocPilot, it can be edited further in
+  Studio; the home page marks such files with a pen. "Open as PDF" makes a copy to comment, sign or protect.
+- **Text in DocPilot Studio.** Single words and paragraphs can have their own look. Paragraph and character styles are
+  defined once; a change reaches all text that uses them. Text frames can have columns, and long text goes on in other
+  frames and on new pages (the red mark at the corner of a full frame). Lists with bullets, dashes or numbers on several
+  levels, words divided at the end of a line (German, English), headings that stay with their text, shadow and outline.
+- **Templates in DocPilot Studio.** Ten templates of our own: flyer, poster, invitation, menu, letter, invoice with QR-bill,
+  certificate, business card, label and social media picture, with sample texts in German or English and eight color
+  palettes. The home page shows them; another palette can be chosen for an open design at any time.
+- **Swiss QR-bill.** The payment part with receipt by the current rules of SIX (version 2.4): account, address, amount,
+  QR reference or Creditor Reference, additional information, payer, in German, French, Italian, Romansh or English.
+  DocPilot checks the details as they are typed (check digits, which account goes with which reference, allowed
+  characters) and draws the Swiss QR Code only when they are complete. Amount and payer can be left empty to be filled
+  in by hand. The next QR-bill starts with the same account holder.
+- **Check for print in DocPilot Studio.** "Check" lists what a print shop would complain about or what would look
+  wrong after cutting: text that does not fit into its frame, text at or over the edge of the page, colors and
+  pictures that end at the edge instead of going on into the bleed, pictures with too few pixels for their size, fonts
+  that are not installed, characters a font does not have, very thin lines and very small text, and a QR-bill that is
+  not complete. A click on a point shows the object on the page.
+- **Export from DocPilot Studio.** "Export" makes a **PDF for print** (with bleed and trim marks, black text and the
+  QR code in black ink only, without the design data), a **PDF** to send or put online, or the pages as **PNG** or
+  **JPEG** pictures at 72 to 600 dpi, with or without the bleed. Before exporting, DocPilot checks the design and asks
+  if something should be fixed first.
+- **Note about new versions.** When a newer version of DocPilot is out, a small note appears in the title bar, next to
+  Open and Preferences ("Version 1.4.1 available"). A click opens the download page; the × hides the note until the
+  version after it. There is no window and nothing is downloaded or installed by itself. DocPilot asks at startup, at
+  most once a day, and sends nothing about you or your documents. "Check for updates" (Help menu, on a Mac in the
+  DocPilot menu, and in the command search) asks right away; Preferences > General can turn the note off.
+
+### Fixed
+
+- **Smaller downloads.** In 1.3.0, the fonts that come with DocPilot were packed into the app twice. Now they are in
+  it once: the downloads are about 6 to 13 MB smaller (depending on the file), and the installed app takes 27 MB less space.
+
 ## 1.3.0 (2026-11-29)
 
 ### New

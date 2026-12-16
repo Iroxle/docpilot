@@ -67,6 +67,16 @@ function fonts() {
   });
 }
 
+/** Hyphenation patterns of DocPilot Studio (src/studio/hyphen): the notice at the start of each file. */
+function patterns() {
+  const dir = path.join(root, 'src', 'studio', 'hyphen');
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.txt')).sort().map((f) => {
+    const lines = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/);
+    const text = lines.slice(0, lines.findIndex((l) => !l.startsWith('%'))).map((l) => l.replace(/^% ?/, '').trimEnd()).join('\n');
+    return { name: text.match(/^title: *(.*)/m)[1], text };
+  });
+}
+
 const APACHE_FALLBACK = 'Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at\n\n    http://www.apache.org/licenses/LICENSE-2.0\n\nUnless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.';
 
 async function main() {
@@ -125,6 +135,11 @@ async function main() {
     '',
     ...pkgs.flatMap((p) => [`## ${p.name} ${p.version}`, '', `License: ${p.license}`, '', '```', p.text || '(no license file in the package)', '```', '', ...(p.notice ? ['NOTICE:', '', '```', p.notice, '```', ''] : [])]),
     ...fontPart,
+    '## Hyphenation patterns',
+    '',
+    'DocPilot Studio divides words with these patterns.',
+    '',
+    ...patterns().flatMap((p) => [`### ${p.name}`, '', '```', p.text, '```', '']),
   ].join('\n');
   fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), out);
   console.log(`THIRD_PARTY_NOTICES.md: ${pkgs.length} packages, ${fams.length} font families${missing.length ? `, without license file: ${missing.map((p) => p.name).join(', ')}` : ''}`);

@@ -313,7 +313,7 @@ const GAP = 6; const LENGTH = 18; const TARGET_OFFSET = 16; const TARGET_RADIUS 
 /** How far the chosen marks reach beyond the trim box. */
 export function marksReach(m) {
   let r = 0;
-  if (m.trim || m.bleed) r = Math.max(r, GAP + LENGTH);
+  if (m.trim || m.bleed) r = Math.max(r, (m.offset ?? GAP) + LENGTH);
   if (m.registration) r = Math.max(r, TARGET_OFFSET + TARGET_RADIUS + 2);
   if (m.colorBars || m.pageInfo) r = Math.max(r, GAP + BAR + 6);
   return r;
@@ -323,14 +323,16 @@ const winAnsiText = (s) => [...s].filter((c) => c.charCodeAt(0) >= 32 && c.charC
 /** The marks' content for a page with trim box and bleed box (user space), page of count (1-based). */
 export function marksContent(m, trim, bleed, page, count) {
   const w = Math.min(4, Math.max(0.1, m.lineWeight || 0.25));
+  // offset: distance of the trim marks from the trim box (a print shop wants them outside the bleed).
+  const G = m.offset ?? GAP;
   let c = `/DPReg CS 1 SCN /DPReg cs 1 scn ${n(w)} w 0 J\n`;
   const line = (ax, ay, bx, by) => { c += `${n(ax)} ${n(ay)} m ${n(bx)} ${n(by)} l S\n`; };
   const corners = (b) => {
     const [bx0, by0, bx1, by1] = b;
     for (const [x, dir] of [[bx0, -1], [bx1, 1]]) for (const y of [by0, by1]) {
-      const [ya, yb] = y === by0 ? [y - GAP, y - GAP - LENGTH] : [y + GAP, y + GAP + LENGTH];
+      const [ya, yb] = y === by0 ? [y - G, y - G - LENGTH] : [y + G, y + G + LENGTH];
       line(x, ya, x, yb);
-      line(x + dir * GAP, y, x + dir * (GAP + LENGTH), y);
+      line(x + dir * G, y, x + dir * (G + LENGTH), y);
     }
   };
   const [x0, y0, x1, y1] = trim;

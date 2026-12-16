@@ -308,6 +308,14 @@ ipcMain.handle('dp:open-external', async (_e, url) => {
   await shell.openExternal(url);
   return true;
 });
+// Note about new versions (see update.js): asks GitHub for the newest release, opens its page on request.
+const update = require('./update');
+ipcMain.handle('dp:update-check', (_e, force) => update.check(dataFile('update.json'), app.getVersion(), !!force));
+ipcMain.handle('dp:update-open', async (_e, url) => {
+  if (!update.isReleasePage(url)) return false;
+  await shell.openExternal(url);
+  return true;
+});
 // Only open folders (e.g. the destination of an export). Files or programs are never started this way.
 ipcMain.handle('dp:open-path', async (_e, p) => {
   try { if (!(await fs.promises.stat(p)).isDirectory() || (mac && mac.isBundle(p))) return 'Only folders can be opened.'; }

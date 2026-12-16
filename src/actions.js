@@ -98,9 +98,9 @@ export async function runAction(app, steps, files, dir, progress) {
     const log = []; let out = null; let error = null; let d = null; let opened = false;
     progress?.(k, files.length, name);
     try {
-      const already = app.docs.find((x) => x.path && x.path.toLowerCase() === p.toLowerCase());
+      const already = app.docs.find((x) => !x.studio && x.path && x.path.toLowerCase() === p.toLowerCase());
       if (already && already.dirty) throw new Error('The file is open with unsaved changes. Save or close it first.');
-      d = already || (/\.pdf$/i.test(p) ? await app.openPath(p) : await app.openBytes(await conv.fileToPdf(p), base, { unsaved: true }));
+      d = already || (/\.pdf$/i.test(p) ? await app.openPath(p, { pdf: true }) : await app.openBytes(await conv.fileToPdf(p), base, { unsaved: true }));
       if (!d) throw new Error('The file could not be opened.');
       opened = !already;
       app.activate(d);

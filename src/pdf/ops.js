@@ -15,6 +15,7 @@ import * as prepress from './prepress.js';
 import * as a11y from './a11y.js';
 import * as scanfix from './scanfix.js';
 import * as xfa from './xfa.js';
+import { dropPrivateData } from './design.js';
 
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -812,6 +813,7 @@ export async function listDocumentJavascript(bytes) {
 /** o: {metadata, attachments, comments, javascript, forms, links, hiddenLayers, thumbs} */
 export const sanitizeDocument = (bytes, o) => edit(bytes, (d) => {
   const c = d.catalog; const ctx = d.context;
+  if (o.metadata) dropPrivateData(d);
   if (o.metadata) {
     c.delete(PDFName.of('Metadata'));
     const infoRef = ctx.trailerInfo.Info;

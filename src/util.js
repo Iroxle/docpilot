@@ -52,6 +52,11 @@ const P = {
   reverse: 'M6 3v14M3 6l3-3 3 3M14 17V3M11 14l3 3 3-3', boxes: 'M2 2h16v16H2zM5 5h10v10H5zM8 8h4v4H8z',
   home: 'M3 9.5 10 3.5l7 6M5 8v8.5h4v-5h2v5h4V8', sidebar: 'M3 4h14v12H3zM8 4v12M4.5 7h2M4.5 9.5h2', file: 'M5 2h7l4 4v12H5zM12 2v4h4M7.5 10h5M7.5 13h5',
   drop: 'M10 3v9M6.5 8.5 10 12l3.5-3.5M3 13v3.5h14V13',
+  // DocPilot Studio
+  unlock: 'M5 9h10v8H5zM7 9V6a3 3 0 0 1 5.8-1', eye: 'M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10zM10 7.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z', eyeOff: 'M3 3l14 14M5 6.2C3 7.8 2 10 2 10s3 5.5 8 5.5c1.6 0 3-.6 4.200-1.300M8.500 4.700c.500-.1 1-.2 1.500-.2 5 0 8 5.500 8 5.500s-.6 1.100-1.700 2.300',
+  triangle: 'M10 4l7 12H3z', star: 'M10 2.500l2.200 5 5.400.500-4.100 3.600 1.200 5.300L10 14.100l-4.700 2.800 1.200-5.300L2.400 8l5.400-.500z', magnet: 'M4 3v7a6 6 0 0 0 12 0V3h-4v7a2 2 0 0 1-4 0V3zM4 6.500h4M12 6.500h4', grid: 'M3 3h14v14H3zM3 7.700h14M3 12.300h14M7.700 3v14M12.300 3v14',
+  alignL: 'M3 3v14M6 5h11v3H6zM6 12h6v3H6z', alignC: 'M10 3v2M10 8v4M10 15v2M4 5h12v3H4zM6 12h8v3H6z', alignR: 'M17 3v14M3 5h11v3H3zM8 12h6v3H8z', alignT: 'M3 3h14M5 6v11h3V6zM12 6v6h3V6z', alignM: 'M3 10h2M8 10h4M15 10h2M5 4v12h3V4zM12 6v8h3V6z', alignB: 'M3 17h14M5 3v11h3V3zM12 8v6h3V8z',
+  qr: 'M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2zM12 16h1M16 12h1', bullets: 'M4 5h.01M4 10h.01M4 15h.01M8 5h9M8 10h9M8 15h9', numbers: 'M3 3.500 4.500 3v4M3 12.500c.300-1.300 2.500-1.200 2.300.200-.100.800-2.300 2.300-2.300 2.300h2.500M9 5h8M9 10h8M9 15h8', distH: 'M3 3v14M17 3v14M8 6h4v8H8z', distV: 'M3 3h14M3 17h14M6 8v4h8V8z', textL: 'M3 5h14M3 10h8M3 15h12', textC: 'M3 5h14M6 10h8M4 15h12', textR: 'M3 5h14M9 10h8M5 15h12', textJ: 'M3 5h14M3 10h14M3 15h14',
 };
 export function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

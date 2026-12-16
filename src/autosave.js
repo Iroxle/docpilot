@@ -26,6 +26,14 @@ export class Autosave {
     for (const d of this.app.docs) {
       if (!d.dirty || d.security || d.encrypted) continue;
       const last = this.written.get(d);
+      if (d.studio) {
+        if (last && (last.rev === d.rev || (!force && Date.now() - last.at < min * 60000))) continue;
+        const { rev } = d;
+        await dp.autosaveWrite(this.idOf(d), await this.app.studio.toPdf(d), { name: d.name, path: d.path || '', time: Date.now() });
+        this.written.set(d, { rev, at: Date.now() });
+        n++;
+        continue;
+      }
       const annots = JSON.stringify([...d.annots.entries()]);
       if (last && last.bytes === d.bytes && last.annots === annots) continue;
       if (!force && last && Date.now() - last.at < min * 60000) continue;
@@ -64,8 +72,9 @@ export class Autosave {
       if (c === 0) {
         const bytes = await dp.autosaveRead(x.id);
         if (bytes) {
-          const d = await this.app.openBytes(bytes, x.name, { unsaved: true });
-          if (d) { if (x.path) d.path = x.path; d.markDirty(); opened++; }
+          const s = await this.app.openDesign(bytes, x.name, x.path || null, { unsaved: true });
+          const d = s || await this.app.openBytes(bytes, x.name, { unsaved: true });
+          if (d) { if (x.path) d.path = x.path; if (!s) d.markDirty(); opened++; }
         }
       }
       await dp.autosaveRemove(x.id);

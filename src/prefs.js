@@ -18,6 +18,7 @@ export const DEFAULTS = {
   autosaveMinutes: 2, thumbSize: 150, measureSnap: true,
   ocrOnOpen: 'ask', ocrOnCreate: true, ocrLang: 'deu+eng', ocrDeskew: false,
   aiUse: true,
+  updateCheck: true, updateSkip: '',
 };
 export const withDefaults = (s) => ({ ...DEFAULTS, ...(s || {}) });
 
@@ -32,6 +33,7 @@ const CATEGORIES = () => [
     { k: 'appearance', type: 'select', label: 'Appearance', options: [['light', 'Light'], ['dark', 'Dark'], ['system', 'Same as Windows']], help: 'Default: Light. In the dark appearance, the title bar with the tabs, the tools pane, sidebars, dialogs and the home page are dark. The PDF pages stay white like paper; only the background around the pages becomes dark. "Same as Windows" follows the Windows setting (Colors > Mode). The change takes effect immediately.' },
     { k: 'restoreDocs', type: 'checkbox', label: 'Reopen the last open documents at startup' },
     { k: 'recentCount', type: 'select', label: 'Number of recent files', options: [[5, '5'], [10, '10'], [20, '20'], [30, '30']] },
+    { k: 'updateCheck', type: 'checkbox', label: 'Show a note when a new version is available', help: 'Default: on. At startup, at most once a day, DocPilot asks GitHub (where the downloads are) for the number of the newest version. Nothing about you or your documents is sent, and nothing is downloaded or installed by itself: a small note in the title bar leads to the download page.' },
   ] },
   { id: 'documents', label: 'Documents', fields: [
     { k: 'warnSigned', type: 'checkbox', label: 'Warn before changing a digitally signed document' },

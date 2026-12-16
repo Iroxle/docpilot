@@ -1,7 +1,7 @@
 {
   "name": "docpilot",
   "productName": "DocPilot",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "DocPilot - view, edit, comment on and sign PDFs",
   "author": "Iroxle",
   "private": true,
@@ -35,6 +35,7 @@
     "eslint": "10.14.0",
     "exceljs": "4.4.0",
     "globals": "17.14.0",
+    "jsqr": "1.4.0",
     "jszip": "3.10.2",
     "mammoth": "1.13.0",
     "node-forge": "1.4.3",
@@ -42,6 +43,7 @@
     "pdfjs-dist": "6.5.438",
     "playwright-core": "1.65.0",
     "pptxgenjs": "4.0.1",
+    "qrcode-generator": "2.0.4",
     "tesseract.js": "7.0.0"
   },
   "build": {
