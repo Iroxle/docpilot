@@ -374,8 +374,9 @@ class App {
   templateRow() {
     const row = h('div', { class: 'home-templates' }, HOME_TEMPLATES.map(([id, name]) => h('button', { class: 'st-format tpl', type: 'button', title: `New design from the template "${name}"`, data: { template: id }, onclick: () => this.run('studio-template', id) }, h('span', { class: 'p' }, icon('draw')), h('b', {}, name))));
     const fill = async () => {
-      if (!row.isConnected) return;
       const s = await this.loadStudio(); await this.fontsReady;
+      // Checked after waiting: right after templateRow() the row is not on the page yet.
+      if (!row.isConnected) return;
       for (const b of row.children) b.querySelector('.p').replaceChildren(s.templatePicture(b.dataset.template, 52));
     };
     if (this.studio) fill().catch(() => {}); else setTimeout(() => requestIdleCallback(() => fill().catch(() => {}), { timeout: 4000 }), 2500);

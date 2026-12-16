@@ -62,7 +62,9 @@ import { StudioDoc } from '../src/studio/doc.js';
 import jsQR from 'jsqr';
 import { hasDesign, contains } from '../src/pdf/design.js';
 
-const readFont = async (f) => { try { return new Uint8Array(fs.readFileSync(`C:/Windows/Fonts/${f}`)); } catch { return null; } };
+import macFonts from '../electron/mac.js';
+// The fonts are asked for by their Windows file names; on a Mac the same fonts have other names (see electron/mac.js).
+const readFont = async (f) => { try { return new Uint8Array(fs.readFileSync(process.platform === 'darwin' ? macFonts.fontFile(f) || '' : `C:/Windows/Fonts/${f}`)); } catch { return null; } };
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
 const open = (b, password) => getDocument({ data: b.slice(), password, verbosity: 0, useSystemFonts: false, standardFontDataUrl: 'node_modules/pdfjs-dist/standard_fonts/', wasmUrl: 'node_modules/pdfjs-dist/wasm/' }).promise;
