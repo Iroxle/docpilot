@@ -2,6 +2,15 @@
 
 All notable changes to DocPilot are listed here, newest first.
 
+## 1.5.0 (2026-12-17)
+
+### Changed
+
+- **A plainer look.** The home page starts with a short header and the main actions (Open file, Create PDF, Combine
+  files, New design); files can still be dropped anywhere in the window. The recent files come first, then the tools,
+  then Studio. All tool symbols are in one color instead of a color per group, buttons and panels have smaller
+  rounded corners and lighter shadows, and the home page no longer fades in.
+
 ## 1.4.0 (2026-12-16)
 
 ### New

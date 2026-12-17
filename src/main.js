@@ -337,19 +337,22 @@ class App {
   showDocView() { this.setView('doc'); }
 
   /**
-   * Home page: a large area to drop or open a PDF, the recent files as pictures of their first page (the full path
-   * only as a tooltip) and colored tiles of the main tools.
+   * Home page: a header with the main actions (files can be dropped anywhere), the recent files as pictures of their
+   * first page (the full path only as a tooltip), the main tools, and new designs and templates of Studio.
    */
   async renderHome() {
     const recent = await dp.recentGet();
     const open = () => this.run('open');
-    const drop = h('div', { class: 'home-hero drop-zone', id: 'home-drop', role: 'button', tabindex: '0', 'aria-label': 'Drop a PDF here or open one',
-      onclick: (e) => { if (!e.target.closest('button')) open(); }, onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } } },
-    h('img', { class: 'logo', src: 'assets/logo.svg', alt: 'DocPilot' }),
-    h('span', { class: 'dz-ic' }, icon('drop')),
-    h('h1', {}, 'Drop a PDF here or open one'),
-    h('p', {}, 'View, edit, comment on and sign PDFs. Everything stays on your computer.'),
-    h('button', { class: 'btn primary', type: 'button', id: 'home-open', onclick: open }, icon('open'), 'Open file'));
+    // A plain header with the main actions; files can be dropped anywhere in the window (the header lights up then).
+    const drop = h('div', { class: 'home-hero drop-zone', id: 'home-drop', 'aria-label': 'Start' },
+      h('img', { class: 'logo', src: 'assets/logo.svg', alt: 'DocPilot' }),
+      h('h1', {}, 'Start'),
+      h('p', {}, 'Open a PDF, or drag files into this window.'),
+      h('div', { class: 'hh-actions' },
+        h('button', { class: 'btn primary', type: 'button', id: 'home-open', onclick: open }, icon('open'), 'Open file'),
+        h('button', { class: 'btn', type: 'button', onclick: () => this.run('create-from-file') }, 'Create PDF'),
+        h('button', { class: 'btn', type: 'button', onclick: () => this.run('tool-combine') }, 'Combine files'),
+        h('button', { class: 'btn', type: 'button', onclick: () => this.run('studio-new') }, 'New design')));
     const head = (title, ...right) => h('div', { class: 'sec-head' }, h('h2', { class: 'sec' }, title), ...right);
     this.thumbTried ||= new Set();
     const cards = recent.map((r) => {
@@ -358,14 +361,14 @@ class App {
     });
     $('#view-home').replaceChildren(h('div', { class: 'home-wrap' },
       drop,
-      head('Studio', h('span', { class: 'sec-note' }, 'Design flyers, posters, cards and letters'), h('button', { class: 'link', type: 'button', onclick: () => this.run('studio-new') }, 'New design', icon('chevR'))),
-      h('div', { class: 'home-formats' }, HOME_FORMATS.map(([k, name, size, w, hh]) => { const f = Math.min(44 / hh, 60 / w); return h('button', { class: 'st-format', type: 'button', title: `New design: ${name}, ${size}`, data: { design: k }, onclick: () => this.run('studio-new', k) }, h('span', { class: 'p' }, h('i', { style: { width: `${w * f}px`, height: `${hh * f}px` } })), h('b', {}, name), h('small', {}, size)); })),
-      head('Templates', h('button', { class: 'link', type: 'button', onclick: () => this.run('studio-template') }, 'All templates', icon('chevR'))),
-      this.templateRow(),
       head('Recent files', recent.length ? h('button', { class: 'link', type: 'button', onclick: () => this.run('recent-clear') }, 'Clear list') : null),
       recent.length ? h('div', { class: 'recent-grid' }, cards) : h('div', { class: 'recent-none' }, emptyState('file', 'No files opened yet', 'The files you open appear here with a picture of their first page.')),
       head('Tools', h('button', { class: 'link', type: 'button', onclick: () => this.showTools() }, 'All tools', icon('chevR'))),
-      balanceGrid(h('div', { class: 'home-grid' }, HOME_TOOLS.map((id) => this.toolCard(id))))));
+      balanceGrid(h('div', { class: 'home-grid' }, HOME_TOOLS.map((id) => this.toolCard(id)))),
+      head('New design', h('span', { class: 'sec-note' }, 'Flyers, posters, cards and letters in Studio'), h('button', { class: 'link', type: 'button', onclick: () => this.run('studio-new') }, 'New design', icon('chevR'))),
+      h('div', { class: 'home-formats' }, HOME_FORMATS.map(([k, name, size, w, hh]) => { const f = Math.min(44 / hh, 60 / w); return h('button', { class: 'st-format', type: 'button', title: `New design: ${name}, ${size}`, data: { design: k }, onclick: () => this.run('studio-new', k) }, h('span', { class: 'p' }, h('i', { style: { width: `${w * f}px`, height: `${hh * f}px` } })), h('b', {}, name), h('small', {}, size)); })),
+      head('Templates', h('button', { class: 'link', type: 'button', onclick: () => this.run('studio-template') }, 'All templates', icon('chevR'))),
+      this.templateRow()));
   }
   /**
    * The templates of Studio as tiles. Their pictures come a few seconds after start, in idle time: Studio and the fonts

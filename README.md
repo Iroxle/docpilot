@@ -46,6 +46,7 @@ For IT departments there is an MSI for silent, machine-wide installation. JavaSc
 <details>
 <summary><strong>Recent changes</strong></summary>
 
+- **2026-12-17 (1.5.0):** A plainer look: a home page with the main actions at the top, one color for all tool symbols, calmer buttons and panels.
 - **2026-12-16 (1.4.0):** DocPilot Studio: design flyers, posters, invitations, menus, letters and cards yourself, offline; a design is a normal PDF.
 - **2026-12-16 (1.4.0):** Studio text: columns, text that flows on into other frames and pages, paragraph and character styles, lists, hyphenation, shadow and outline.
 - **2026-12-16 (1.4.0):** Ten templates with eight color palettes, and the Swiss QR-bill with its details checked while typing.

@@ -1,7 +1,7 @@
 {
   "name": "docpilot",
   "productName": "DocPilot",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "DocPilot - view, edit, comment on and sign PDFs",
   "author": "Iroxle",
   "private": true,

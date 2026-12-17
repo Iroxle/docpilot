@@ -1804,13 +1804,14 @@ $a.Invoke($null,@($e.FlushAsync())).Wait(-1)|Out-Null;$st.Dispose()`;
     await shot('22-title-bar');
     await closeAll();
   });
-  step('Home page: drop area, recent files as pictures of the first page, colored tool tiles', async () => {
+  step('Home page: header with the main actions, recent files as pictures of the first page, tool tiles', async () => {
     fs.copyFileSync(file('a.pdf'), file('gone.pdf'));
     await closeAll();
     for (const f of ['gone.pdf', 'a.pdf']) await openFile(file(f));
     await closeAll(); fs.rmSync(file('gone.pdf'));
     await page.evaluate(() => window.__app.showHome()); await page.waitForSelector('#home-drop');
-    assert.equal(await page.textContent('#home-drop h1'), 'Drop a PDF here or open one');
+    assert.equal(await page.textContent('#home-drop h1'), 'Start');
+    assert.deepEqual(await page.$$eval('#home-drop .hh-actions .btn', (l) => l.map((b) => b.textContent)), ['Open file', 'Create PDF', 'Combine files', 'New design']);
     // The recent files show a picture of their first page; the card shows the name, the full path only as a tooltip.
     await page.waitForFunction((p) => [...document.querySelectorAll('.recent-card')].some((c) => c.dataset.path === p && c.querySelector('img')?.naturalWidth > 0), file('a.pdf'), { timeout: 30000 });
     const card = await page.$$eval('.recent-card', (l, p) => {
@@ -1842,22 +1843,21 @@ $a.Invoke($null,@($e.FlushAsync())).Wait(-1)|Out-Null;$st.Dispose()`;
     assert.equal(await dragEvent('dragenter'), true); await wait(400);
     assert.equal(await page.$eval('#home-drop', (e) => getComputedStyle(e).borderTopColor), 'rgb(14, 124, 134)', 'drop area lights up while files are dragged');
     assert.equal(await dragEvent('dragleave'), false, 'and goes back when they leave');
-    // Colored tool tiles: each tool group has a color of its own.
+    // Plain tool tiles: all symbols in the accent color.
     const colors = await page.$$eval('#view-home .tool-card .tc-ic', (l) => l.map((e) => getComputedStyle(e).color));
-    assert.ok(colors.length >= 8 && new Set(colors).size === colors.length, `one color per tile: ${colors}`);
-    assert.equal(await page.$eval('#view-home .tool-card[data-card="edit"] .tc-ic', (e) => getComputedStyle(e).color), 'rgb(214, 51, 108)');
+    assert.ok(colors.length >= 8 && new Set(colors).size === 1 && colors[0] === 'rgb(14, 124, 134)', `one color for all tiles: ${colors}`);
     await shot('23-home');
   });
-  step('Tools pane: colored symbols, search while typing, smooth collapse and expand', async () => {
+  step('Tools pane: symbols in the accent color, search while typing, smooth collapse and expand', async () => {
     await closeAll(); await openFile(file('a.pdf'));
     await page.evaluate(() => window.__app.tools.closeGroup());
-    // The structure stays: all groups in a list. Every group has a color of its own, its tools show that color too.
+    // The structure stays: all groups in a list. All symbols are in the accent color (plain look since 1.5.0).
     const groups = await page.$$eval('#left-panel .lp-body .lp-item', (l) => l.map((b) => [b.dataset.group, getComputedStyle(b.querySelector('.ic')).color]));
     assert.equal(groups.length, await page.evaluate(() => window.__app.tools.groups.filter((g) => !g.hidden).length));
-    assert.deepEqual(groups.slice(0, 2), [['edit', 'rgb(214, 51, 108)'], ['comment', 'rgb(232, 161, 12)']]);
-    assert.equal(new Set(groups.map((g) => g[1])).size, groups.length, 'one color per group');
+    assert.deepEqual(groups.slice(0, 2), [['edit', 'rgb(14, 124, 134)'], ['comment', 'rgb(14, 124, 134)']]);
+    assert.equal(new Set(groups.map((g) => g[1])).size, 1, 'one color for all groups');
     await group('comment'); await wait(100);
-    assert.equal(await page.$eval('#left-panel .lp-item[data-tool="highlight"] .ic', (e) => getComputedStyle(e).color), 'rgb(232, 161, 12)');
+    assert.equal(await page.$eval('#left-panel .lp-item[data-tool="highlight"] .ic', (e) => getComputedStyle(e).color), 'rgb(14, 124, 134)');
     await page.evaluate(() => window.__app.tools.closeGroup());
     // The search field filters while typing: matching groups first, then the matching tools of every group.
     const search = '#left-panel [data-tool-search]';

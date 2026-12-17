@@ -4,18 +4,18 @@
   --accent:#0e7c86; --accent-d:#0a656e; --accent-dd:#074d55; --accent-l:#dcf0f1; --accent-ll:#eef8f8;
   --ink:#181210; --ink2:#4a4647; --grey:#918f90; --line:#dcdde0; --line2:#ebecee;
   --bg:#f3f4f6; --panel:#fff; --canvas:#d9dbdf; --danger:#c62828; --ok:#2e7d32; --warn:#b26a00;
-  --r:6px; --shadow:0 1px 2px rgb(24 18 16 / .07),0 4px 16px rgb(24 18 16 / .09); --shadow2:0 2px 8px rgb(24 18 16 / .08),0 18px 44px rgb(24 18 16 / .18);
+  --r:4px; --shadow:0 1px 2px rgb(24 18 16 / .08),0 2px 8px rgb(24 18 16 / .08); --shadow2:0 2px 6px rgb(24 18 16 / .1),0 12px 32px rgb(24 18 16 / .16);
   /* Thin scroll bars. */
   --scroll:#c4c7cc;
   /* Title bar (see #topbar) and corner radii. */
   --tb-h:40px; --titlebar:#e9ebee; --titlebar-line:#d8dadd; --tb-hover:rgb(24 18 16 / .06);
-  --tab-shadow:0 1px 2px rgb(24 18 16 / .1),0 0 0 1px rgb(24 18 16 / .05); --r-sm:4px; --r-lg:8px; --r-xl:12px;
+  --tab-shadow:0 1px 2px rgb(24 18 16 / .1),0 0 0 1px rgb(24 18 16 / .05); --r-sm:3px; --r-lg:6px; --r-xl:8px;
   /* Text and symbols on the accent color, and the accent color under the mouse. */
   --on-accent:#fff; --accent-hover:#0a656e;
   /* Sliding sidebars: duration and curve. */
   --slide-t:.26s; --slide:.26s cubic-bezier(.2,.8,.2,1);
   /* Home page: dashed edge of the drop area, backdrop of the page pictures, small shadow. */
-  --drop-line:#c3c9cf; --well:#eceef1; --shadow-sm:0 1px 2px rgb(24 18 16 / .06),0 3px 10px rgb(24 18 16 / .07);
+  --drop-line:#c3c9cf; --well:#eceef1; --shadow-sm:0 1px 2px rgb(24 18 16 / .07);
   /* More interface colors. The dark appearance only redefines these variables (see below). */
   --accent:#0e7c86; --link:#0a656e; --field:#fff; --field-line:#b9babd; --head:#f4f5f7; --hover:#e8f4f5; --ph:#7a7778;
   --toast:#181210; --banner:#fff6e0; --banner-line:#f0dca8; --info-line:#b6dfe2;
@@ -93,7 +93,7 @@ body.has-tab-ink .tab.active{background:none;box-shadow:none}
 .ib.active{background:var(--accent);color:var(--on-accent)}
 .ib:disabled{opacity:.4;cursor:default;background:none}
 .sep{width:1px;height:20px;background:var(--line);margin:0 4px;flex:none}
-.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:16px;border:1px solid var(--line);background:var(--panel);font-weight:600;transition:background-color .15s,border-color .15s,color .15s,box-shadow .15s}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:var(--r);border:1px solid var(--line);background:var(--panel);font-weight:600;transition:background-color .15s,border-color .15s,color .15s,box-shadow .15s}
 .btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .btn:hover{border-color:var(--accent);color:var(--link)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
@@ -101,23 +101,18 @@ body.has-tab-ink .tab.active{background:none;box-shadow:none}
 .btn.danger{color:var(--danger)}
 .btn:disabled{opacity:.5;cursor:default}
 
-/* Group colors: the element sets --gc (see GROUP_COLORS in tools.js); --gcx is the color shown, a little lighter in
-   the dark appearance. */
-.tint{--gcx:var(--gc, var(--accent))}
-:root[data-theme="dark"] .tint{--gcx:color-mix(in srgb,var(--gc, var(--accent)) 72%,white)}
+/* Tool symbols: one color for all groups since 1.5.0 (plainer, see CLAUDE.md "Business look"); the element still sets
+   --gc (GROUP_COLORS in tools.js), which is no longer shown. */
+.tint{--gcx:var(--accent)}
 
-/* Home page: a large area to drop or open a PDF, the recent files as pictures, tiles of the main tools. */
+/* Home page: a header with the main actions, the recent files as pictures, the main tools, Studio. */
 .home-wrap{width:100%;max-width:1280px;margin:0 auto}
-.drop-zone{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:200px;padding:28px 32px;margin-bottom:28px;border:2px dashed var(--drop-line);border-radius:16px;background:radial-gradient(90% 130% at 50% 0%,var(--accent-ll),transparent 72%) var(--panel);text-align:center;cursor:pointer;transition:border-color .2s,background-color .2s,box-shadow .2s}
-.drop-zone:hover{border-color:var(--accent)}
-.drop-zone:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-body.dragging-files .drop-zone{border-color:var(--accent);background-color:var(--accent-l);box-shadow:0 0 0 6px rgb(14 124 134 / .14)}
-.drop-zone .logo{position:absolute;left:24px;top:20px;height:30px}
-.dz-ic{display:flex;align-items:center;justify-content:center;width:58px;height:58px;margin-bottom:6px;border-radius:50%;background:var(--accent-l);color:var(--accent);transition:transform .3s cubic-bezier(.34,1.4,.64,1)}
-.dz-ic .ic{width:28px;height:28px;stroke-width:1.8}
-.drop-zone:hover .dz-ic,body.dragging-files .dz-ic{transform:translateY(3px) scale(1.06)}
-.drop-zone h1{margin:0;font-size:20px;letter-spacing:-.01em}
-.drop-zone p{margin:0 0 12px;color:var(--ink2)}
+.drop-zone{display:grid;grid-template-columns:auto 1fr auto;grid-template-areas:"logo h1 actions" "logo p actions";column-gap:18px;row-gap:1px;align-items:center;padding:14px 18px;margin-bottom:26px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);transition:border-color .15s,background-color .15s}
+body.dragging-files .drop-zone{border-color:var(--accent);border-style:dashed;background:var(--accent-ll)}
+.drop-zone .logo{grid-area:logo;height:28px;padding-right:18px;border-right:1px solid var(--line2)}
+.drop-zone h1{grid-area:h1;align-self:end;margin:0;font-size:16px;font-weight:600}
+.drop-zone p{grid-area:p;align-self:start;margin:0;color:var(--ink2);font-size:12.5px}
+.hh-actions{grid-area:actions;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .sec-head{display:flex;align-items:center;gap:10px;margin:0 0 12px}
 .sec-head h2.sec{margin:0;flex:1}
 .link{display:inline-flex;align-items:center;gap:2px;border:0;background:none;padding:2px 4px;border-radius:var(--r-sm);color:var(--link);font-weight:600}
@@ -128,7 +123,6 @@ body.dragging-files .drop-zone{border-color:var(--accent);background-color:var(-
 .recent-card:hover{background:var(--panel);border-color:var(--line);box-shadow:var(--shadow-sm)}
 .rc-pic{display:flex;align-items:center;justify-content:center;height:180px;border-radius:var(--r-lg);background:var(--well);overflow:hidden}
 .rc-pic img{display:block;max-width:calc(100% - 22px);max-height:calc(100% - 18px);background:#fff;border-radius:2px;box-shadow:0 1px 3px rgb(0 0 0 / .22),0 0 0 1px rgb(0 0 0 / .04);transition:transform .2s}
-.recent-card:hover .rc-pic img{transform:translateY(-2px)}
 .rc-pic .ic{width:36px;height:36px;color:var(--grey);stroke-width:1.3}
 .rc-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px}
 .rc-meta{font-size:12px;color:var(--grey);padding:0 2px}
@@ -138,10 +132,8 @@ body.dragging-files .drop-zone{border-color:var(--accent);background-color:var(-
 /* balanceGrid() sets the column count so the rows are full; all tiles have the same height. */
 .home-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));grid-auto-rows:1fr;gap:10px;margin-bottom:26px}
 .tool-card{display:flex;gap:12px;align-items:center;min-width:0;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-xl);padding:10px 14px;min-height:62px;transition:border-color .15s,box-shadow .15s,transform .15s}
-.tool-card:hover{border-color:var(--gcx);box-shadow:var(--shadow-sm);transform:translateY(-1px)}
-.tool-card .tc-ic{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:10px;background:color-mix(in srgb,var(--gcx) 14%,var(--panel));color:var(--gcx);transition:background-color .15s,color .15s}
-.tool-card:hover .tc-ic{background:var(--gcx);color:#fff}
-:root[data-theme="dark"] .tool-card:hover .tc-ic{color:#16181b}
+.tool-card:hover{border-color:var(--accent);background:var(--hover)}
+.tool-card .tc-ic{flex:none;display:flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--accent)}
 .tool-card .tc-ic .ic{width:20px;height:20px;color:inherit}
 .tool-card .tc-t{min-width:0}
 .tool-card b{display:block;font-size:13.5px}
@@ -149,7 +141,7 @@ body.dragging-files .drop-zone{border-color:var(--accent);background-color:var(-
 h2.sec{font-size:15px;margin:0 0 10px}
 /* Where there is nothing yet: icon, short title, what to do (emptyState() in util.js). */
 .empty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:26px 18px;text-align:center;color:var(--grey)}
-.empty .em-ic{display:flex;align-items:center;justify-content:center;width:44px;height:44px;margin-bottom:4px;border-radius:50%;background:var(--accent-ll);color:var(--accent)}
+.empty .em-ic{display:flex;align-items:center;justify-content:center;margin-bottom:4px;color:var(--grey)}
 .empty .em-ic .ic{width:22px;height:22px}
 .empty b{color:var(--ink2);font-weight:600}
 .empty .em-hint{max-width:300px;font-size:12px;line-height:1.45}
@@ -489,21 +481,6 @@ body.presenting #viewer{background:#000;padding:0}
 /* Switching between "Home" and "All tools": the view slides in, cards appear one after another,
    the light plate behind the active tab slides to the new tab (see motion.js). */
 #topbar .tab-ink{position:absolute;left:0;top:calc((var(--tb-h) - 31px) / 2);height:30px;border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--tab-shadow);z-index:0;pointer-events:none;transition:transform .4s cubic-bezier(.34,1.3,.64,1),width .4s cubic-bezier(.34,1.3,.64,1),opacity .2s}
-#view-home:not([hidden]),#view-tools:not([hidden]){animation:view-in .45s cubic-bezier(.22,1,.36,1)}
-#view-home .home-hero{animation:rise .55s cubic-bezier(.22,1,.36,1) both}
-.home-grid .tool-card,.recent-grid .recent-card,#view-home .recent-none{animation:rise .5s cubic-bezier(.22,1,.36,1) both}
-h2.sec{animation:fade-in .5s .1s both}
-.recent-grid .recent-card:nth-child(1){animation-delay:.06s}.recent-grid .recent-card:nth-child(2){animation-delay:.1s}
-.recent-grid .recent-card:nth-child(3){animation-delay:.14s}.recent-grid .recent-card:nth-child(4){animation-delay:.18s}
-.recent-grid .recent-card:nth-child(5){animation-delay:.22s}.recent-grid .recent-card:nth-child(n+6){animation-delay:.26s}
-.home-grid .tool-card:nth-child(1){animation-delay:.04s}.home-grid .tool-card:nth-child(2){animation-delay:.08s}
-.home-grid .tool-card:nth-child(3){animation-delay:.12s}.home-grid .tool-card:nth-child(4){animation-delay:.16s}
-.home-grid .tool-card:nth-child(5){animation-delay:.2s}.home-grid .tool-card:nth-child(6){animation-delay:.24s}
-.home-grid .tool-card:nth-child(7){animation-delay:.28s}.home-grid .tool-card:nth-child(8){animation-delay:.32s}
-.home-grid .tool-card:nth-child(9){animation-delay:.36s}.home-grid .tool-card:nth-child(10){animation-delay:.4s}
-.home-grid .tool-card:nth-child(11){animation-delay:.44s}.home-grid .tool-card:nth-child(12){animation-delay:.48s}
-.home-grid .tool-card:nth-child(n+13){animation-delay:.52s}
-#view-home .recent-none{animation-delay:.1s}
 @keyframes view-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @keyframes rise{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
@@ -518,7 +495,7 @@ h2.sec{animation:fade-in .5s .1s both}
 .sec-head .sec-note+.link{order:2}
 .home-formats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin-bottom:28px}
 .st-format{display:flex;flex-direction:column;align-items:center;gap:1px;padding:10px 6px 9px;border:1px solid var(--line);border-radius:var(--r-xl);background:var(--panel);color:var(--ink);transition:border-color .15s,box-shadow .15s}
-.st-format:hover{border-color:var(--accent);box-shadow:var(--shadow-sm)}
+.st-format:hover{border-color:var(--accent);background:var(--hover)}
 .st-format .p{display:flex;align-items:center;justify-content:center;height:56px;margin-bottom:5px;color:var(--accent)}
 .st-format .p i{display:block;border-radius:2px;background:var(--paper);box-shadow:0 1px 4px rgb(0 0 0 / .28)}
 .st-format .p .ic{width:26px;height:26px}
@@ -528,10 +505,6 @@ h2.sec{animation:fade-in .5s .1s both}
 .recent-card{position:relative}
 .rc-pen{position:absolute;right:14px;top:158px;display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:7px;background:var(--accent);color:var(--on-accent)}
 .rc-pen .ic{width:14px;height:14px}
-/* A little lower than before Studio, so that the recent files stay in view. */
-.home-hero.drop-zone{min-height:170px;padding:16px 32px 18px;margin-bottom:22px}
-.home-hero .dz-ic{width:46px;height:46px;margin-bottom:2px}
-.home-hero .dz-ic .ic{width:24px;height:24px}
 .dlg.st-new{width:780px}
 .st-formats{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}
 .st-formats .st-format{background:var(--bg)}
@@ -742,3 +715,4 @@ h2.sec{animation:fade-in .5s .1s both}
 .aw-steps{display:flex;flex-direction:column;gap:4px;margin:6px 0}.aw-step{display:grid;grid-template-columns:24px minmax(150px,auto) 1fr auto auto auto;gap:6px;align-items:center;padding:4px 6px;border:1px solid var(--line);border-radius:6px}
 .aw-step .n{color:var(--ink2)}.aw-step input{width:100%;box-sizing:border-box}.aw-desc{color:var(--ink2);margin:4px 0 8px}.aw-title{font-weight:600;margin-top:6px}
 .aw-report{padding-left:18px}.aw-report li.bad{color:#c0392b}
+.recent-none .empty{padding:18px}
