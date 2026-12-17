@@ -101,7 +101,7 @@ body.has-tab-ink .tab.active{background:none;box-shadow:none}
 .btn.danger{color:var(--danger)}
 .btn:disabled{opacity:.5;cursor:default}
 
-/* Tool symbols: one color for all groups since 1.5.0 (plainer, see CLAUDE.md "Business look"); the element still sets
+/* Tool symbols: one color for all groups since 1.5.0 (a plainer look); the element still sets
    --gc (GROUP_COLORS in tools.js), which is no longer shown. */
 .tint{--gcx:var(--accent)}
 
